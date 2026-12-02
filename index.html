@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GTA: Horizon — Open World 3D</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="vendor/three.min.js" defer></script>
+  <script src="js/audio.js" defer></script>
+  <script src="js/world.js" defer></script>
+  <script src="js/vehicles.js" defer></script>
+  <script src="js/characters.js" defer></script>
+  <script src="js/missions.js" defer></script>
+  <script src="js/ui.js" defer></script>
+  <script src="js/main.js" defer></script>
+</head>
+<body>
+  <!-- Fullscreen 3D Viewport -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Damage / Wanted Screen Vignette -->
+  <div id="screen-fx" aria-hidden="true"></div>
+
+  <!-- In-Game HUD Layer -->
+  <div id="hud-layer">
+    <!-- Top-Left: Mission Objective Card -->
+    <aside id="mission-card" class="hud-panel">
+      <div class="mission-eyebrow">
+        <span class="mission-dot"></span>
+        <span>ACTIVE OBJECTIVE</span>
+      </div>
+      <h2 id="mission-title">Welcome to Horizon City</h2>
+      <p id="mission-desc">Explore the open world, commandeer vehicles, or chase active contracts.</p>
+    </aside>
+
+    <!-- Top-Center: Radio & Event Toast -->
+    <div id="radio-toast" class="hidden" role="status" aria-live="polite">
+      <span class="toast-badge">RADIO</span>
+      <span id="radio-toast-text">Horizon Synthwave FM</span>
+    </div>
+
+    <!-- Top-Right: Classic GTA Status Stack -->
+    <section id="hud-top-right" aria-label="Player Status">
+      <div class="hud-meta-row">
+        <span id="hud-district" class="hud-pill">Downtown Neon</span>
+        <span id="hud-clock" class="hud-pill hud-mono">12:00</span>
+      </div>
+
+      <div id="hud-cash" class="hud-cash">$250</div>
+
+      <div id="hud-stars" class="hud-stars" aria-label="Wanted Level">
+        <span class="star" data-star="1">★</span>
+        <span class="star" data-star="2">★</span>
+        <span class="star" data-star="3">★</span>
+        <span class="star" data-star="4">★</span>
+        <span class="star" data-star="5">★</span>
+      </div>
+
+      <div class="hud-bars">
+        <div class="bar-row" title="Armor">
+          <span class="bar-label">ARM</span>
+          <div class="bar-track">
+            <div id="hud-armor" class="bar-fill armor-fill" style="width: 50%;"></div>
+          </div>
+        </div>
+        <div class="bar-row" title="Health">
+          <span class="bar-label">HP</span>
+          <div class="bar-track">
+            <div id="hud-health" class="bar-fill health-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-weapon-row">
+        <div id="hud-weapon" class="weapon-pill">
+          <span class="weapon-dot"></span>
+          <span id="hud-weapon-text">BLASTER</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom-Left: Radar Minimap -->
+    <div id="minimap-wrap">
+      <div class="minimap-compass">N</div>
+      <canvas id="minimap-canvas" width="190" height="190"></canvas>
+    </div>
+
+    <!-- Center-Bottom: Contextual Interaction Prompt -->
+    <div id="hud-prompt" class="hidden" role="status"></div>
+
+    <!-- Bottom-Right: Vehicle Speedometer -->
+    <div id="hud-speed-wrap" class="hud-panel hidden">
+      <div id="hud-speed" class="speed-value">0</div>
+      <div class="speed-unit">MPH</div>
+    </div>
+  </div>
+
+  <!-- Start / Pause Menu Overlay -->
+  <div id="menu-overlay" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+    <div class="menu-card">
+      <div class="menu-header">
+        <div class="menu-kicker">OPEN WORLD SANDBOX</div>
+        <h1 id="menu-title">GTA: <span>HORIZON</span></h1>
+        <p class="menu-subtitle">Roam four distinct districts, hijack traffic, outrun police pursuits, and complete city contracts.</p>
+      </div>
+
+      <div class="menu-actions">
+        <button id="btn-start" type="button" class="btn-primary">Play Open World</button>
+        <div class="menu-audio-toggles">
+          <button id="btn-menu-radio" type="button" class="btn-secondary">Radio: Off</button>
+          <button id="btn-menu-mute" type="button" class="btn-secondary">Audio: On</button>
+        </div>
+      </div>
+
+      <div class="controls-section">
+        <h3>Controls</h3>
+        <div class="controls-grid">
+          <div class="ctrl-item"><kbd>W A S D</kbd><span>Move / Drive</span></div>
+          <div class="ctrl-item"><kbd>Mouse / Q E</kbd><span>Orbit Camera</span></div>
+          <div class="ctrl-item"><kbd>Shift</kbd><span>Sprint</span></div>
+          <div class="ctrl-item"><kbd>Space</kbd><span>Jump / Handbrake</span></div>
+          <div class="ctrl-item"><kbd>E</kbd> or <kbd>F</kbd><span>Enter / Exit Vehicle</span></div>
+          <div class="ctrl-item"><kbd>Click</kbd><span>Fire / Punch</span></div>
+          <div class="ctrl-item"><kbd>1 / 2</kbd> or <kbd>Tab</kbd><span>Switch Weapon</span></div>
+          <div class="ctrl-item"><kbd>H</kbd><span>Car Horn</span></div>
+          <div class="ctrl-item"><kbd>R</kbd><span>Toggle Radio</span></div>
+          <div class="ctrl-item"><kbd>M</kbd><span>Mute Audio</span></div>
+          <div class="ctrl-item"><kbd>T</kbd><span>Advance Time</span></div>
+          <div class="ctrl-item"><kbd>P</kbd> or <kbd>Esc</kbd><span>Pause Menu</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
