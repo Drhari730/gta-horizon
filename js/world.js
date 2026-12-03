@@ -1,10 +1,11 @@
 (function () {
   "use strict";
 
-  const WORLD_BOUND = 340;
-  const ROAD_MIN = -320;
-  const ROAD_MAX = 320;
-  const ROAD_COORDS = [-225, -135, -45, 45, 135, 225];
+  const WORLD_BOUND = 760;
+  const ROAD_MIN = -720;
+  const ROAD_MAX = 720;
+  const ROAD_COORDS = [-600, -420, -225, -135, -45, 45, 135, 225, 420, 600];
+  const INNER_ROAD_COORDS = [-225, -135, -45, 45, 135, 225];
   const ROAD_WIDTH = 16;
   const ROAD_HALF = ROAD_WIDTH / 2;
   const LANE_OFFSET = 3.6;
@@ -32,6 +33,7 @@
   let _colliderGrid = new Map();
   let _waterZones = [];
   let _piers = [];
+  let _islandBoxes = [];
   let _ramps = [];
   let _boatRamps = [];
   let _helipads = [];
@@ -166,11 +168,17 @@
   // ---------- Geometry / Zone Queries ----------
 
   function getRoadRangeNS(rx) {
-    return { min: -328, max: rx <= 45 ? 242 : 328 };
+    if (rx <= -420) return { min: -728, max: -127 };
+    if (rx <= 135) return { min: -728, max: 242 };
+    if (rx === 420) return { min: -728, max: 428 };
+    return { min: -728, max: 728 };
   }
 
   function getRoadRangeEW(rz) {
-    return { min: rz >= -45 ? -242 : -328, max: 328 };
+    if (rz <= -135) return { min: -728, max: 728 };
+    if (rz <= 225) return { min: -242, max: 728 };
+    if (rz === 420) return { min: 217, max: 428 };
+    return { min: 217, max: 728 };
   }
 
   function isPointOnRoad(x, z) {
@@ -196,8 +204,16 @@
     return false;
   }
 
+  function isPointOnIsland(x, z) {
+    for (let i = 0; i < _islandBoxes.length; i++) {
+      const b = _islandBoxes[i];
+      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return true;
+    }
+    return false;
+  }
+
   function isPointInWater(x, z) {
-    if (isPointOnRoad(x, z) || isPointOnPier(x, z)) return false;
+    if (isPointOnRoad(x, z) || isPointOnPier(x, z) || isPointOnIsland(x, z)) return false;
     for (let i = 0; i < _waterZones.length; i++) {
       const w = _waterZones[i];
       if (x >= w.minX && x <= w.maxX && z >= w.minZ && z <= w.maxZ) return true;
@@ -206,38 +222,66 @@
   }
 
   function getHillHeight(x, z) {
-    // Rolling perimeter hills in North & North-West Redwood Park & Hills
-    if (z > -234 && x > -234) return 0;
+    // Rolling hills in North Redwood Park & Countryside (z < -236) and NW foothills
+    if (z > -234 && (x > -234 || z >= -45)) return 0;
     let factor = 0;
-    if (z < -236 && x < 140) {
-      factor = Math.max(factor, smoothstep(-236, -280, z));
+    if (z < -236 && x < 260) {
+      factor = Math.max(factor, smoothstep(-236, -295, z));
     }
     if (x < -236 && z < -45) {
       factor = Math.max(factor, smoothstep(-236, -285, x));
     }
     if (factor <= 0.001) return 0;
 
-    // Keep road corridors flat
+    // Keep road corridors, Mountain Lookout Helipad (-120,-510), and Ranch/Diner flat
     let minRoadDist = 999;
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rc = ROAD_COORDS[i];
-      if (z >= ROAD_MIN - 10 && z <= ROAD_MAX + 10) {
+      const ns = getRoadRangeNS(rc);
+      if (z >= ns.min - 12 && z <= ns.max + 12) {
         minRoadDist = Math.min(minRoadDist, Math.abs(x - rc));
       }
-      if (x >= ROAD_MIN - 10 && x <= ROAD_MAX + 10) {
+      const ew = getRoadRangeEW(rc);
+      if (x >= ew.min - 12 && x <= ew.max + 12) {
         minRoadDist = Math.min(minRoadDist, Math.abs(z - rc));
       }
     }
-    const roadClear = smoothstep(11, 24, minRoadDist);
+    const padDist = Math.hypot(x + 120, z + 510);
+    const dinerDist = Math.hypot(x + 180, z + 390);
+    const barn1Dist = Math.hypot(x + 320, z + 330);
+    const barn2Dist = Math.hypot(x - 110, z + 510);
+    const clearLandmark = Math.min(
+      smoothstep(18, 34, padDist),
+      smoothstep(22, 38, dinerDist),
+      smoothstep(22, 38, barn1Dist),
+      smoothstep(22, 38, barn2Dist)
+    );
+    const roadClear = smoothstep(11, 26, minRoadDist) * clearLandmark;
     if (roadClear <= 0.001) return 0;
 
-    const n1 = Math.sin(x * 0.032) * Math.cos(z * 0.038);
-    const n2 = Math.sin(x * 0.075 + 1.4) * Math.sin(z * 0.068 - 0.7);
-    const raw = 7.5 + n1 * 5.2 + n2 * 2.4;
+    const n1 = Math.sin(x * 0.022) * Math.cos(z * 0.026);
+    const n2 = Math.sin(x * 0.055 + 1.4) * Math.sin(z * 0.048 - 0.7);
+    const deepNorth = smoothstep(-320, -640, z);
+    const raw = 8.5 + deepNorth * 11.0 + n1 * 6.5 + n2 * 3.0;
     return Math.max(0, raw * factor * roadClear);
   }
 
   function getDistrict(x, z) {
+    if (x > 260 && z > 240) {
+      return "Horizon International Airport";
+    }
+    if (x > 260 && z >= -260) {
+      return "Redrock Desert & Quarry";
+    }
+    if (z < -260) {
+      return "Redwood Canyon & Countryside";
+    }
+    if (x < -244 && z >= -45) {
+      return "Sunburst Beach & Open Sea";
+    }
+    if (z > 244 && x <= 260) {
+      return "Sunburst Beach & Open Sea";
+    }
     if (x > 135 || (x > 45 && z > 135)) {
       return "Palm Suburbs";
     }
@@ -276,6 +320,7 @@
     }
 
     if (isPointOnPier(x, z)) return 0.28;
+    if (isPointOnIsland(x, z)) return 0.35;
     if (isPointOnRoad(x, z)) return 0;
 
     const hill = getHillHeight(x, z);
@@ -288,6 +333,10 @@
         if (!isPointInWater(x, z)) return SIDEWALK_HEIGHT;
       }
     }
+
+    // Flat Airport Helipad apron / Mountain Lookout pad
+    if (Math.abs(x - 420) <= 10 && Math.abs(z - 460) <= 10) return SIDEWALK_HEIGHT;
+    if (Math.abs(x + 120) <= 10 && Math.abs(z + 510) <= 10) return SIDEWALK_HEIGHT;
 
     return 0;
   }
@@ -343,7 +392,7 @@
       hit = true;
     }
 
-    // Boats (opts.keepInWater) stay inside navigable sea & bounce off piers/land
+    // Boats (opts.keepInWater) stay inside navigable sea & bounce off piers, islands, bridges, and shore
     if (opts.keepInWater) {
       for (let pass = 0; pass < 2; pass++) {
         // Keep clear of wooden piers
@@ -356,7 +405,17 @@
             hit = true;
           }
         }
-        // Keep inside L-shaped navigable ocean (West Sea [-340..-244, -44..340] U South Sea [-340..115, 244..340])
+        // Keep clear of islands and island bridges
+        for (let i = 0; i < _islandBoxes.length; i++) {
+          const b = _islandBoxes[i];
+          const res = resolveAABB(px, pz, r, b.minX, b.maxX, b.minZ, b.maxZ);
+          if (res.hit) {
+            px = res.x;
+            pz = res.z;
+            hit = true;
+          }
+        }
+        // Keep inside L-shaped navigable ocean (West Sea [-760..-244, -44..760] U South Sea [-760..214, 244..760])
         if (pz < -44 + r) {
           pz = -44 + r;
           hit = true;
@@ -371,8 +430,8 @@
           }
           hit = true;
         }
-        if (px > 115 - r && pz >= 244 - r) {
-          px = 115 - r;
+        if (px > 214 - r && pz >= 244 - r) {
+          px = 214 - r;
           hit = true;
         }
       }
@@ -380,6 +439,49 @@
 
     if (ignoreBuildings && allowWater) {
       return { x: px, z: pz, hit: hit };
+    }
+
+    // Land/car entities (!allowWater) stay out of expanded West/South Sea while walking freely on islands, piers & bridges
+    if (!allowWater && !isPointOnRoad(px, pz) && !isPointOnPier(px, pz) && !isPointOnIsland(px, pz)) {
+      const inWestSea = px < -244 + r && pz > -44 - r;
+      const inSouthSea = pz > 244 - r && px < 214 + r;
+      if (inWestSea || inSouthSea) {
+        // Check if near an island/pier/bridge first so island explorers bounce smoothly back onto their island
+        let clampedToSafe = false;
+        let bestDistSq = 28 * 28;
+        let bestX = px;
+        let bestZ = pz;
+        const safeBoxes = _islandBoxes.concat(_piers);
+        for (let i = 0; i < safeBoxes.length; i++) {
+          const b = safeBoxes[i];
+          const cx = clamp(px, b.minX + r, b.maxX - r);
+          const cz = clamp(pz, b.minZ + r, b.maxZ - r);
+          const dSq = (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestX = cx;
+            bestZ = cz;
+            clampedToSafe = true;
+          }
+        }
+        if (clampedToSafe) {
+          px = bestX;
+          pz = bestZ;
+          hit = true;
+        } else {
+          // Push smoothly onto mainland shoreline
+          const dNorth = inWestSea && !inSouthSea ? Math.abs(pz - (-44 - r)) : 9999;
+          const dWest = inWestSea ? Math.abs(px - (-244 + r)) : 9999;
+          const dSouth = inSouthSea ? Math.abs(pz - (244 - r)) : 9999;
+          const dEast = inSouthSea ? Math.abs(px - (214 + r)) : 9999;
+          const m = Math.min(dNorth, dWest, dSouth, dEast);
+          if (m === dWest) px = -244 + r;
+          else if (m === dSouth) pz = 244 - r;
+          else if (m === dNorth) pz = -44 - r;
+          else px = 214 + r;
+          hit = true;
+        }
+      }
     }
 
     for (let pass = 0; pass < 2; pass++) {
@@ -904,9 +1006,6 @@
 
   function buildDistantHeadlands() {
     const headlandMat = new THREE.MeshStandardMaterial({ color: 0x2c5737, roughness: 0.92 });
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x626970, roughness: 0.9 });
-    const sandMat = new THREE.MeshStandardMaterial({ color: 0xd6c08f, roughness: 0.9 });
-
     const addHeadland = (cx, cz, rx, rz, height) => {
       const geo = new THREE.ConeGeometry(1, height, 10);
       const pos = geo.attributes.position;
@@ -925,43 +1024,18 @@
       _worldGroup.add(m);
     };
 
-    // Expansive distant coastal headlands & islands outside playable [-340, 340]
-    addHeadland(-445, 70, 55, 110, 34);
-    addHeadland(-455, 250, 62, 115, 42);
-    addHeadland(-370, 445, 95, 58, 36);
-    addHeadland(-140, 460, 120, 56, 30);
-    addHeadland(110, 455, 90, 52, 24);
-
-    // Offshore Lighthouse Island in SW Sea (-395, 295)
-    const islBase = new THREE.Mesh(new THREE.CylinderGeometry(20, 26, 4.5, 12), sandMat);
-    islBase.position.set(-395, 1.0, 295);
-    const islRock = new THREE.Mesh(new THREE.DodecahedronGeometry(11, 1), rockMat);
-    islRock.scale.set(1.4, 0.55, 1.2);
-    islRock.position.set(-395, 3.2, 295);
-    const lhTower = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.8, 2.8, 18, 10),
-      new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.6 })
-    );
-    lhTower.position.set(-395, 12.5, 295);
-    const lhRed = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.1, 2.2, 4, 10),
-      new THREE.MeshStandardMaterial({ color: 0xd93838, roughness: 0.5 })
-    );
-    lhRed.position.set(-395, 17, 295);
-    const lhLight = new THREE.Mesh(
-      new THREE.SphereGeometry(1.4, 8, 8),
-      new THREE.MeshBasicMaterial({ color: 0xfff3a8 })
-    );
-    lhLight.position.set(-395, 22.3, 295);
-    lhLight.userData.phase = 0.7;
-    _beaconMeshes.push(lhLight);
-    _worldGroup.add(islBase, islRock, lhTower, lhRed, lhLight);
+    // Expansive distant coastal headlands beyond playable [-760, 760] sea horizon
+    addHeadland(-890, 120, 85, 180, 56);
+    addHeadland(-900, 480, 95, 195, 68);
+    addHeadland(-780, 890, 165, 88, 58);
+    addHeadland(-360, 910, 210, 86, 48);
+    addHeadland(80, 900, 160, 82, 42);
   }
 
   function buildSkyAndLights(scene, renderer) {
     buildEnvironmentMap(scene, renderer);
     // Vertex-colored sky dome for smooth horizon -> zenith gradient
-    const skyGeo = new THREE.SphereGeometry(620, 28, 18);
+    const skyGeo = new THREE.SphereGeometry(1450, 28, 18);
     const pos = skyGeo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
     skyGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
@@ -976,12 +1050,12 @@
     scene.add(_skyDome);
 
     // Night stars
-    const starCount = 480;
+    const starCount = 620;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(0.12 + Math.random() * 0.88);
-      const rad = 570;
+      const rad = 1350;
       starPos[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
       starPos[i * 3 + 1] = rad * Math.cos(phi);
       starPos[i * 3 + 2] = rad * Math.sin(phi) * Math.sin(theta);
@@ -990,7 +1064,7 @@
     starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
     const starMat = new THREE.PointsMaterial({
       color: 0xffffff,
-      size: 2.2,
+      size: 3.4,
       transparent: true,
       opacity: 0,
       fog: false,
@@ -1001,18 +1075,18 @@
 
     // Sun & Moon
     _sunMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(18, 16, 12),
+      new THREE.SphereGeometry(34, 16, 12),
       new THREE.MeshBasicMaterial({ color: 0xfff0b5, fog: false })
     );
     scene.add(_sunMesh);
 
     _moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(12, 16, 12),
+      new THREE.SphereGeometry(22, 16, 12),
       new THREE.MeshBasicMaterial({ color: 0xdbe8ff, fog: false })
     );
     scene.add(_moonMesh);
 
-    // Drifting puffy clouds
+    // Drifting puffy clouds across expanded sky
     const cloudGeo = new THREE.DodecahedronGeometry(1, 1);
     const cloudMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
@@ -1020,17 +1094,17 @@
       opacity: 0.86,
       fog: false,
     });
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 36; i++) {
       const cg = new THREE.Group();
       const puffs = 3 + Math.floor(rand() * 3);
       for (let p = 0; p < puffs; p++) {
         const m = new THREE.Mesh(cloudGeo, cloudMat);
-        m.position.set((p - puffs / 2) * 9, randRange(-1.5, 2.5), randRange(-4, 4));
-        m.scale.set(randRange(9, 16), randRange(4.2, 6.8), randRange(7, 12));
+        m.position.set((p - puffs / 2) * 14, randRange(-2, 3), randRange(-6, 6));
+        m.scale.set(randRange(14, 24), randRange(6, 9.5), randRange(10, 18));
         cg.add(m);
       }
-      cg.position.set(randRange(-360, 360), randRange(95, 145), randRange(-360, 360));
-      cg.userData.speed = randRange(2.2, 5.2);
+      cg.position.set(randRange(-780, 780), randRange(140, 210), randRange(-780, 780));
+      cg.userData.speed = randRange(3.0, 6.5);
       cg.userData.mat = cloudMat;
       _worldGroup.add(cg);
       _clouds.push(cg);
@@ -1044,13 +1118,13 @@
     scene.add(_hemiLight);
 
     _dirLight = new THREE.DirectionalLight(0xfff4de, 1.15);
-    _dirLight.position.set(140, 220, 100);
+    _dirLight.position.set(180, 280, 140);
     _dirLight.castShadow = true;
     _dirLight.shadow.mapSize.width = 2048;
     _dirLight.shadow.mapSize.height = 2048;
     _dirLight.shadow.camera.near = 20;
-    _dirLight.shadow.camera.far = 650;
-    const d = 280;
+    _dirLight.shadow.camera.far = 1100;
+    const d = 420;
     _dirLight.shadow.camera.left = -d;
     _dirLight.shadow.camera.right = d;
     _dirLight.shadow.camera.top = d;
@@ -1058,7 +1132,7 @@
     _dirLight.shadow.bias = -0.0007;
     scene.add(_dirLight);
 
-    scene.fog = new THREE.FogExp2(0x88ccff, 0.00045);
+    scene.fog = new THREE.FogExp2(0x88ccff, 0.00028);
   }
 
   function updateAtmosphere(timeOfDay01, scene) {
@@ -1072,7 +1146,7 @@
     const sunX = Math.cos(angle);
     const sunZ = -0.28;
 
-    const orbitR = 500;
+    const orbitR = 1200;
     _sunMesh.position.set(sunX * orbitR, sunY * orbitR, sunZ * orbitR);
     _moonMesh.position.set(-sunX * orbitR, -sunY * orbitR, -sunZ * orbitR);
     _sunMesh.visible = sunY > -0.14;
@@ -1097,7 +1171,7 @@
     const pos = _skyDome.geometry.attributes.position;
     const col = _skyDome.geometry.attributes.color;
     for (let i = 0; i < pos.count; i++) {
-      const ny = clamp(pos.getY(i) / 620, 0, 1);
+      const ny = clamp(pos.getY(i) / 1450, 0, 1);
       const blend = Math.pow(ny, 0.55);
       const r = _cHorizon.r + (_cZenith.r - _cHorizon.r) * blend;
       const g = _cHorizon.g + (_cZenith.g - _cHorizon.g) * blend;
@@ -1112,12 +1186,12 @@
 
     // Directional light follows sun by day, moon by night (strong crisp contrast)
     if (sunY >= -0.05) {
-      _dirLight.position.set(sunX * 260, Math.max(40, sunY * 260), sunZ * 260);
+      _dirLight.position.set(sunX * 320, Math.max(50, sunY * 320), sunZ * 320);
       _cSun.setHex(0xfff6e5).lerp(_cDuskHorizon, duskWindow * 0.6);
       _dirLight.color.copy(_cSun);
       _dirLight.intensity = 0.42 + dayFactor * 1.12;
     } else {
-      _dirLight.position.set(-sunX * 240, Math.max(55, -sunY * 240), -sunZ * 240);
+      _dirLight.position.set(-sunX * 300, Math.max(60, -sunY * 300), -sunZ * 300);
       _dirLight.color.setHex(0x88b2f2);
       _dirLight.intensity = 0.4;
     }
@@ -1130,7 +1204,7 @@
     if (targetScene && targetScene.fog) {
       _cFog.copy(_cHorizon);
       targetScene.fog.color.copy(_cFog);
-      targetScene.fog.density = 0.00045 + (1 - dayFactor) * 0.00025;
+      targetScene.fog.density = 0.00028 + (1 - dayFactor) * 0.00020;
     }
 
     // Cloud tint
@@ -1161,51 +1235,73 @@
   // ---------- Terrain, Ocean, Roads, Sidewalks ----------
 
   function buildBaseTerrain() {
-    // Main flat city & harbor seabed base
-    const groundGeo = new THREE.PlaneGeometry(760, 760);
+    // Main flat city & harbor seabed base covering full 1520x1520 open world
+    const groundGeo = new THREE.PlaneGeometry(1760, 1760);
     groundGeo.rotateX(-Math.PI / 2);
-    const groundMat = new THREE.MeshLambertMaterial({ color: 0x3b4440 });
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0x3b4440, roughness: 0.95 });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.position.y = -0.06;
     ground.receiveShadow = true;
     _worldGroup.add(ground);
 
-    // Sculpted rolling perimeter hills mesh for North & North-West Redwood Park & Hills
-    const hillGeo = new THREE.PlaneGeometry(680, 680, 88, 88);
+    // Sculpted rolling hills for North Redwood Park & Redwood Canyon Countryside
+    const hillGeo = new THREE.PlaneGeometry(1520, 1520, 112, 112);
     hillGeo.rotateX(-Math.PI / 2);
     const pos = hillGeo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       const px = pos.getX(i);
       const pz = pos.getZ(i);
       const hy = getHillHeight(px, pz);
-      pos.setY(i, hy > 0.02 ? hy : -0.45);
+      pos.setY(i, hy > 0.02 ? hy : -0.5);
     }
     hillGeo.computeVertexNormals();
     const hillTex = createGrassTexture("#2d5a34", "#244929");
-    const hillMat = new THREE.MeshLambertMaterial({ map: hillTex });
+    hillTex.repeat.set(32, 32);
+    const hillMat = new THREE.MeshStandardMaterial({ map: hillTex, roughness: 0.92 });
     const hillMesh = new THREE.Mesh(hillGeo, hillMat);
     hillMesh.receiveShadow = true;
     _worldGroup.add(hillMesh);
 
-    // East Palm Suburbs coastal lawn (below road y=0.01)
-    const eastLawn = new THREE.Mesh(
-      new THREE.PlaneGeometry(115, 580),
-      new THREE.MeshLambertMaterial({ map: createGrassTexture("#4f7e44", "#446f3a") })
+    // North-East Countryside grass lawn
+    const neLawn = new THREE.Mesh(
+      new THREE.PlaneGeometry(520, 500),
+      new THREE.MeshStandardMaterial({ map: createGrassTexture("#3f6f3b", "#345d31"), roughness: 0.92 })
     );
-    eastLawn.rotation.x = -Math.PI / 2;
-    eastLawn.position.set(288, -0.025, 0);
-    eastLawn.receiveShadow = true;
-    _worldGroup.add(eastLawn);
+    neLawn.rotation.x = -Math.PI / 2;
+    neLawn.position.set(500, -0.028, -510);
+    neLawn.receiveShadow = true;
+    _worldGroup.add(neLawn);
 
-    // South-East sandy beachfront strip (below road y=0.01)
-    const beach = new THREE.Mesh(
-      new THREE.PlaneGeometry(225, 110),
-      new THREE.MeshLambertMaterial({ color: 0xd9c28f })
+    // East Redrock Desert terracotta sand (x in [240, 760], z in [-260, 244])
+    const desertTex = createGrassTexture("#c78353", "#b16f43");
+    desertTex.repeat.set(24, 24);
+    const desertFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(530, 510),
+      new THREE.MeshStandardMaterial({ map: desertTex, roughness: 0.92 })
     );
-    beach.rotation.x = -Math.PI / 2;
-    beach.position.set(227, -0.02, 288);
-    beach.receiveShadow = true;
-    _worldGroup.add(beach);
+    desertFloor.rotation.x = -Math.PI / 2;
+    desertFloor.position.set(505, -0.025, -8);
+    desertFloor.receiveShadow = true;
+    _worldGroup.add(desertFloor);
+
+    // South-East Sunburst coastal beach sand & Horizon International Airport tarmac
+    const beachStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 520),
+      new THREE.MeshStandardMaterial({ color: 0xe3cb95, roughness: 0.9 })
+    );
+    beachStrip.rotation.x = -Math.PI / 2;
+    beachStrip.position.set(248, -0.02, 500);
+    beachStrip.receiveShadow = true;
+    _worldGroup.add(beachStrip);
+
+    const airportGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(510, 520),
+      new THREE.MeshStandardMaterial({ color: 0x565d66, roughness: 0.88 })
+    );
+    airportGround.rotation.x = -Math.PI / 2;
+    airportGround.position.set(510, -0.022, 500);
+    airportGround.receiveShadow = true;
+    _worldGroup.add(airportGround);
   }
 
   function addWaterBody(cx, cz, w, d, skipAutoCollider) {
@@ -1247,19 +1343,10 @@
   }
 
   function buildOceanAndLakes() {
-    // West ocean waterfront (west of x = -242, south of z = -45) - wide-open navigable sea
-    addWaterBody(-292, 148, 96, 388, true);
-    // Split West ocean colliders only around West Pier (-316..-242, -4..4)
-    addCollider(-340, -244, -45, -4, true);
-    addCollider(-340, -316, -4, 4, true);
-    addCollider(-340, -244, 4, 340, true);
-
-    // South ocean waterfront (south of z = 242, west of x = 115) - wide-open navigable sea
-    addWaterBody(-65, 292, 360, 96, true);
-    // Split South ocean colliders only around South Pier (-94..-86, 242..316)
-    addCollider(-244, -94, 244, 340, true);
-    addCollider(-94, -86, 316, 340, true);
-    addCollider(-86, 115, 244, 340, true);
+    // Expanded West Open Sea (x in [-760, -244], z in [-44, 760])
+    addWaterBody(-502, 358, 516, 804, true);
+    // Expanded South Open Sea (x in [-244, 214], z in [244, 760])
+    addWaterBody(-15, 502, 458, 516, true);
 
     // Harbor dock basin inside block (-180, 180)
     addWaterBody(-180, 180, 46, 46, false);
@@ -1270,7 +1357,7 @@
     addCollider(-23, -3, -170, -161, true);
     addCollider(3, 23, -170, -161, true);
 
-    // Shoreline animated white foam strips hugging seawalls, piers, boat ramps, and basin
+    // Shoreline animated white foam strips hugging seawalls, piers, basin & lake
     const foamMat = new THREE.MeshBasicMaterial({
       map: createFoamTexture(),
       transparent: true,
@@ -1288,8 +1375,9 @@
       _worldGroup.add(fm);
       _foamMeshes.push(fm);
     };
-    addFoamStrip(-244.5, 148, 384, 3.6, Math.PI / 2);
-    addFoamStrip(-65, 244.5, 356, 3.6, 0);
+    addFoamStrip(-245.5, 100, 288, 3.8, Math.PI / 2);
+    addFoamStrip(-15, 245.5, 458, 3.8, 0);
+    addFoamStrip(212.5, 502, 516, 4.2, -Math.PI / 2);
     // Foam around West & South piers
     addFoamStrip(-279, -5.4, 74, 2.2, Math.PI);
     addFoamStrip(-279, 5.4, 74, 2.2, 0);
@@ -1320,7 +1408,8 @@
     addSeawall(-113.5, 242, 27, 3);
     addSeawall(-66.5, 242, 27, 3);
     addSeawall(0, 242, 74, 3);
-    addSeawall(84, 242, 62, 3);
+    addSeawall(90, 242, 74, 3);
+    addSeawall(178, 242, 68, 3);
 
     // Basin rim
     addSeawall(-180, 156, 50, 2.5);
@@ -1335,15 +1424,21 @@
     const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.85, metalness: 0.05 });
     const interMat = new THREE.MeshStandardMaterial({ map: interTex, roughness: 0.85, metalness: 0.05 });
 
-    // 6 North-South roads (western/central roads stop cleanly at South sea edge z = 242)
+    // North-South roads (city + outer ring highways)
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rx = ROAD_COORDS[i];
       const rng = getRoadRangeNS(rx);
       const len = rng.max - rng.min;
       const cz = (rng.min + rng.max) / 2;
+      const rTex = roadTex.clone();
+      rTex.repeat.set(1, Math.max(8, Math.round(len / 25)));
+      rTex.needsUpdate = true;
       const geo = new THREE.PlaneGeometry(ROAD_WIDTH, len);
       geo.rotateX(-Math.PI / 2);
-      const mesh = new THREE.Mesh(geo, roadMat);
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({ map: rTex, roughness: 0.85, metalness: 0.05 })
+      );
       mesh.position.set(rx, 0.01, cz);
       mesh.receiveShadow = true;
       _worldGroup.add(mesh);
@@ -1351,16 +1446,22 @@
       _minimapRoads.push({ x: rx, z: cz, w: ROAD_WIDTH, d: len });
     }
 
-    // 6 East-West roads (central/southern roads stop cleanly at West sea edge x = -242)
+    // East-West roads (city + outer ring highways)
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rz = ROAD_COORDS[i];
       const rng = getRoadRangeEW(rz);
       const len = rng.max - rng.min;
       const cx = (rng.min + rng.max) / 2;
+      const rTex = roadTex.clone();
+      rTex.repeat.set(1, Math.max(8, Math.round(len / 25)));
+      rTex.needsUpdate = true;
       const geo = new THREE.PlaneGeometry(ROAD_WIDTH, len);
       geo.rotateX(-Math.PI / 2);
       geo.rotateY(Math.PI / 2);
-      const mesh = new THREE.Mesh(geo, roadMat);
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({ map: rTex, roughness: 0.85, metalness: 0.05 })
+      );
       mesh.position.set(cx, 0.015, rz);
       mesh.receiveShadow = true;
       _worldGroup.add(mesh);
@@ -1368,15 +1469,21 @@
       _minimapRoads.push({ x: cx, z: rz, w: len, d: ROAD_WIDTH });
     }
 
-    // 36 Intersections with crosswalks
+    // Intersections with crosswalks (where N-S & E-W roads genuinely meet)
     const interGeo = new THREE.PlaneGeometry(ROAD_WIDTH + 1, ROAD_WIDTH + 1);
     interGeo.rotateX(-Math.PI / 2);
     for (let ix = 0; ix < ROAD_COORDS.length; ix++) {
+      const rx = ROAD_COORDS[ix];
+      const ns = getRoadRangeNS(rx);
       for (let iz = 0; iz < ROAD_COORDS.length; iz++) {
-        const m = new THREE.Mesh(interGeo, interMat);
-        m.position.set(ROAD_COORDS[ix], 0.025, ROAD_COORDS[iz]);
-        m.receiveShadow = true;
-        _worldGroup.add(m);
+        const rz = ROAD_COORDS[iz];
+        const ew = getRoadRangeEW(rz);
+        if (rz >= ns.min && rz <= ns.max && rx >= ew.min && rx <= ew.max) {
+          const m = new THREE.Mesh(interGeo, interMat);
+          m.position.set(rx, 0.025, rz);
+          m.receiveShadow = true;
+          _worldGroup.add(m);
+        }
       }
     }
 
@@ -1422,8 +1529,18 @@
 
     // West shore boat-launch ramps at z = 45, 135, 225
     [45, 135, 225].forEach((rz) => addBoatRamp(-247, rz, 12, ROAD_WIDTH - 1, "x"));
-    // South shore boat-launch ramps at x = -225, -135, -45
-    [-225, -135, -45].forEach((rx) => addBoatRamp(rx, 247, ROAD_WIDTH - 1, 12, "z"));
+    // South shore boat-launch ramps at x = -225, -135, -45, 45, 135
+    [-225, -135, -45, 45, 135].forEach((rx) => addBoatRamp(rx, 247, ROAD_WIDTH - 1, 12, "z"));
+
+    // Outer highway walkable shoulders / sidewalkBounds for peds & pickups across ±760 world
+    _sidewalkBounds.push(
+      { x: 420, z: 390, w: 8, d: 50 },
+      { x: -180, z: -405, w: 46, d: 8 },
+      { x: 245, z: 420, w: 14, d: 180 },
+      { x: -240, z: 120, w: 8, d: 140 },
+      { x: 480, z: 130, w: 40, d: 10 },
+      { x: -320, z: -315, w: 30, d: 8 }
+    );
 
     // Build raised sidewalk block pads (74x74) for all 25 interior blocks
     const swTex = createSidewalkTexture();
@@ -2108,6 +2225,318 @@
     _worldGroup.add(cRoof);
   }
 
+  function buildOuterRegions() {
+    const sandMat = new THREE.MeshStandardMaterial({ color: 0xe6cf98, roughness: 0.9 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c5b3e, roughness: 0.85 });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x808791, roughness: 0.85 });
+    const darkAsphaltMat = new THREE.MeshStandardMaterial({ color: 0x20252d, roughness: 0.86 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0xbec7d4, roughness: 0.35, metalness: 0.7 });
+
+    // ---------- 1. Sunburst Beach & 3 Explorable Sea Islands ----------
+    const addBeachProps = (cx, cz, isVertical) => {
+      const bw = new THREE.Mesh(
+        new THREE.BoxGeometry(isVertical ? 5 : 46, 0.25, isVertical ? 46 : 5),
+        woodMat
+      );
+      bw.position.set(cx, 0.12, cz);
+      bw.receiveShadow = true;
+      _worldGroup.add(bw);
+      const umbColors = [0xff4b5c, 0x00b4d8, 0xffbe0b, 0x06d6a0];
+      for (let i = -1; i <= 1; i++) {
+        const ux = cx + (isVertical ? -4 : i * 14);
+        const uz = cz + (isVertical ? i * 14 : 4);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.8, 6), woodMat);
+        pole.position.set(ux, 1.4, uz);
+        const cap = new THREE.Mesh(
+          new THREE.ConeGeometry(2.0, 0.9, 8),
+          new THREE.MeshStandardMaterial({ color: umbColors[Math.abs(i) % umbColors.length], roughness: 0.7 })
+        );
+        cap.position.set(ux, 2.8, uz);
+        cap.castShadow = true;
+        _worldGroup.add(pole, cap);
+      }
+    };
+    addBeachProps(-237, 90, true);
+    addBeachProps(-237, 180, true);
+    addBeachProps(220, 340, true);
+    addBeachProps(220, 500, true);
+
+    // Lifeguard Towers along Sunburst Beach
+    const addLifeguardTower = (x, z) => {
+      const g = new THREE.Group();
+      g.position.set(x, 0, z);
+      const hut = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.6, 3.2), new THREE.MeshStandardMaterial({ color: 0xf4f7fb, roughness: 0.6 }));
+      hut.position.y = 3.6;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(2.8, 1.4, 4), new THREE.MeshStandardMaterial({ color: 0xd93838, roughness: 0.65 }));
+      roof.position.y = 5.5;
+      roof.rotation.y = Math.PI / 4;
+      const stilts = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.4, 2.8), woodMat);
+      stilts.position.y = 1.2;
+      g.add(stilts, hut, roof);
+      _worldGroup.add(g);
+      addBoxCollider(x, z, 3.4, 3.4, false);
+    };
+    addLifeguardTower(236, 390);
+    addLifeguardTower(-235, 135);
+
+    // Helper for Sea Islands
+    const buildIsland = (cx, cz, w, d) => {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(w, 0.85, d), sandMat);
+      base.position.set(cx, -0.08, cz);
+      base.receiveShadow = true;
+      _worldGroup.add(base);
+      _islandBoxes.push({
+        minX: cx - w / 2,
+        maxX: cx + w / 2,
+        minZ: cz - d / 2,
+        maxZ: cz + d / 2,
+      });
+      _minimapBuildings.push({ x: cx, z: cz, w: w, d: d, color: "#d8c18a" });
+    };
+    const addIslandPier = (cx, cz, w, d) => {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.45, d), woodMat);
+      deck.position.set(cx, 0.06, cz);
+      deck.receiveShadow = true;
+      _worldGroup.add(deck);
+      _piers.push({ minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 });
+      _minimapRoads.push({ x: cx, z: cz, w: w, d: d });
+    };
+
+    // Island 1: Lighthouse Island (-450, 120)
+    buildIsland(-450, 120, 88, 88);
+    addIslandPier(-394, 120, 24, 8);
+    const lhHill = new THREE.Mesh(new THREE.CylinderGeometry(16, 26, 6, 10), new THREE.MeshStandardMaterial({ color: 0x3b6e3c, roughness: 0.9 }));
+    lhHill.position.set(-458, 3.0, 120);
+    const lhTower = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.4, 22, 10), new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.55 }));
+    lhTower.position.set(-458, 16, 120);
+    const lhStripe = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.8, 5, 10), new THREE.MeshStandardMaterial({ color: 0xd93838, roughness: 0.5 }));
+    lhStripe.position.set(-458, 20, 120);
+    const lhLamp = new THREE.Mesh(new THREE.SphereGeometry(1.5, 8, 8), new THREE.MeshBasicMaterial({ color: 0xfff3a8 }));
+    lhLamp.position.set(-458, 28, 120);
+    lhLamp.userData.phase = 0.5;
+    _beaconMeshes.push(lhLamp);
+    _worldGroup.add(lhHill, lhTower, lhStripe, lhLamp);
+    addBoxCollider(-458, 120, 12, 12, false);
+
+    // Island 2: Tropical Cove Island (-520, 440)
+    buildIsland(-520, 440, 108, 96);
+    addIslandPier(-520, 380, 8, 24);
+    const coveLawn = new THREE.Mesh(new THREE.BoxGeometry(84, 0.2, 72), new THREE.MeshStandardMaterial({ color: 0x458040, roughness: 0.9 }));
+    coveLawn.position.set(-520, 0.36, 440);
+    const tikiHut = new THREE.Mesh(new THREE.BoxGeometry(10, 4.2, 8), woodMat);
+    tikiHut.position.set(-530, 2.4, 435);
+    const tikiRoof = new THREE.Mesh(new THREE.ConeGeometry(8.5, 3.8, 4), new THREE.MeshStandardMaterial({ color: 0xc29348, roughness: 0.88 }));
+    tikiRoof.position.set(-530, 6.2, 435);
+    tikiRoof.rotation.y = Math.PI / 4;
+    _worldGroup.add(coveLawn, tikiHut, tikiRoof);
+    addBoxCollider(-530, 435, 10, 8, false);
+
+    // Island 3: Harbor Fuel Island (-180, 460)
+    buildIsland(-180, 460, 96, 84);
+    addIslandPier(-180, 406, 8, 24);
+    [-198, -162].forEach((tx) => {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 7.5, 10, 14), metalMat);
+      tank.position.set(tx, 5.3, 470);
+      tank.castShadow = true;
+      _worldGroup.add(tank);
+      addBoxCollider(tx, 470, 15, 15, false);
+    });
+
+    // Island Causeway Bridge linking Tropical Cove Island (-466) and Harbor Fuel Island (-228) at z = 460
+    const bridgeDeck = new THREE.Mesh(new THREE.BoxGeometry(238, 0.6, 10), concreteMat);
+    bridgeDeck.position.set(-347, 0.25, 460);
+    bridgeDeck.receiveShadow = true;
+    _worldGroup.add(bridgeDeck);
+    _islandBoxes.push({ minX: -466, maxX: -228, minZ: 455, maxZ: 465 });
+    _minimapRoads.push({ x: -347, z: 460, w: 238, d: 10 });
+
+    // Add Island Pier Boat Spawns
+    _boatSpawns.push(
+      { x: -394, y: 0, z: 113.2, yaw: Math.PI / 2 },
+      { x: -513.2, y: 0, z: 380, yaw: 0 },
+      { x: -173.2, y: 0, z: 406, yaw: 0 }
+    );
+
+    // ---------- 2. Horizon International Airport (x > 260, z > 240) ----------
+    // Wide paved runway (x = 520, z = 440, 28m x 290m)
+    const runway = new THREE.Mesh(new THREE.BoxGeometry(28, 0.12, 290), darkAsphaltMat);
+    runway.position.set(520, 0.04, 440);
+    runway.receiveShadow = true;
+    _worldGroup.add(runway);
+    _minimapRoads.push({ x: 520, z: 440, w: 28, d: 290 });
+
+    // Runway centerline dashes & white threshold markings
+    const stripeWMat = new THREE.MeshBasicMaterial({ color: 0xf4f7fc });
+    for (let zPos = 310; zPos <= 570; zPos += 16) {
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 8), stripeWMat);
+      dash.rotation.x = -Math.PI / 2;
+      dash.position.set(520, 0.11, zPos);
+      _worldGroup.add(dash);
+    }
+    const edgeLightMat = new THREE.MeshBasicMaterial({ color: 0x38d9ff });
+    for (let zPos = 300; zPos <= 580; zPos += 28) {
+      [-13.5, 13.5].forEach((ox) => {
+        const l = new THREE.Mesh(new THREE.SphereGeometry(0.45, 6, 6), edgeLightMat);
+        l.position.set(520 + ox, 0.25, zPos);
+        _worldGroup.add(l);
+      });
+    }
+
+    // Airport Control Tower at (458, 338)
+    addSolidBuilding(458, 338, 12, 34, 12, concreteMat, "#7d8896", { baseY: 0 });
+    const cab = new THREE.Mesh(
+      new THREE.CylinderGeometry(8.5, 6.2, 5.5, 8),
+      new THREE.MeshStandardMaterial({ color: 0x1e4e6e, roughness: 0.1, metalness: 0.7 })
+    );
+    cab.position.set(458, 36.5, 338);
+    const towerCap = new THREE.Mesh(new THREE.CylinderGeometry(9.2, 9.2, 1.1, 8), concreteMat);
+    towerCap.position.set(458, 39.8, 338);
+    const radar = new THREE.Mesh(new THREE.BoxGeometry(5, 1.8, 0.8), metalMat);
+    radar.position.set(458, 41.6, 338);
+    _worldGroup.add(cab, towerCap, radar);
+
+    // 2 Aircraft Hangars at (458, 416) & (458, 512)
+    [416, 512].forEach((hz) => {
+      addSolidBuilding(458, hz, 28, 12, 36, new THREE.MeshStandardMaterial({ color: 0x4c5866, roughness: 0.65 }), "#546070", { baseY: 0 });
+      const arch = new THREE.Mesh(
+        new THREE.CylinderGeometry(14, 14, 36, 12, 1, false, 0, Math.PI),
+        metalMat
+      );
+      arch.rotation.z = Math.PI / 2;
+      arch.rotation.y = Math.PI / 2;
+      arch.position.set(458, 12, hz);
+      _worldGroup.add(arch);
+    });
+
+    // 2 Static Parked Jets on Airport Apron
+    const buildParkedJet = (jx, jz, rotY) => {
+      const jg = new THREE.Group();
+      jg.position.set(jx, 0.1, jz);
+      jg.rotation.y = rotY;
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf2f5f9, roughness: 0.25, metalness: 0.4 });
+      const accentMat = new THREE.MeshStandardMaterial({ color: 0x1c64d9, roughness: 0.3, metalness: 0.4 });
+      const fuse = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.5, 22, 12), bodyMat);
+      fuse.rotation.x = Math.PI / 2;
+      fuse.position.y = 2.6;
+      const nose = new THREE.Mesh(new THREE.ConeGeometry(1.7, 4.5, 12), bodyMat);
+      nose.rotation.x = Math.PI / 2;
+      nose.position.set(0, 2.6, 13.2);
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(22, 0.35, 4.6), bodyMat);
+      wing.position.set(0, 2.3, 1.0);
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5.2, 4.2), accentMat);
+      tail.position.set(0, 5.4, -9.2);
+      const hStab = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.28, 2.2), accentMat);
+      hStab.position.set(0, 3.0, -9.8);
+      jg.add(fuse, nose, wing, tail, hStab);
+      _worldGroup.add(jg);
+      addBoxCollider(jx, jz, 18, 20, false);
+      _minimapBuildings.push({ x: jx, z: jz, w: 14, d: 20, color: "#dce4f0" });
+    };
+    buildParkedJet(558, 355, -Math.PI / 2);
+    buildParkedJet(558, 495, -Math.PI / 2);
+
+    // ---------- 3. Redwood Canyon & Countryside (z < -260) ----------
+    // Ranch Barns & Grain Silos at (-320, -330) and (110, -510)
+    const barnMat = new THREE.MeshStandardMaterial({ color: 0x9e2f2b, roughness: 0.8 });
+    const barnRoofMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.78 });
+    [
+      [-320, -330],
+      [110, -510],
+    ].forEach(([bx, bz]) => {
+      addSolidBuilding(bx, bz, 18, 9, 14, barnMat, "#9e2f2b", { baseY: 0 });
+      const bRoof = new THREE.Mesh(new THREE.ConeGeometry(13.5, 4.5, 4), barnRoofMat);
+      bRoof.position.set(bx, 11.2, bz);
+      bRoof.rotation.y = Math.PI / 4;
+      _worldGroup.add(bRoof);
+      const silo = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 15, 10), metalMat);
+      silo.position.set(bx + 13, 7.5, bz);
+      silo.castShadow = true;
+      _worldGroup.add(silo);
+      addBoxCollider(bx + 13, bz, 6.6, 6.6, false);
+    });
+
+    // Roadside Gas Station & Neon Diner at (-180, -390) off z = -420 highway
+    addSolidBuilding(-180, -384, 18, 5.5, 10, new THREE.MeshStandardMaterial({ color: 0xe6dac5, roughness: 0.8 }), "#d8c3a5", { baseY: 0 });
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(18, 0.7, 10), new THREE.MeshStandardMaterial({ color: 0xd93838, roughness: 0.45 }));
+    canopy.position.set(-180, 5.2, -399);
+    [-185, -175].forEach((px) => {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 5.2, 6), metalMat);
+      col.position.set(px, 2.6, -399);
+      _worldGroup.add(col);
+    });
+    _worldGroup.add(canopy);
+    addNeonBillboard(-180, 8.2, -389, 12, 3.2, Math.PI, "ROUTE 66", "#ffaa00");
+
+    // ---------- 4. Redrock Desert & Industrial Quarry (x > 260, z in [-260, 240]) ----------
+    const mesaMat = new THREE.MeshStandardMaterial({ color: 0xb35d3b, roughness: 0.92 });
+    const addDesertMesa = (mx, mz, rad, h) => {
+      const tier1 = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.78, rad, h * 0.55, 8), mesaMat);
+      tier1.position.set(mx, h * 0.27, mz);
+      const tier2 = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.58, rad * 0.74, h * 0.45, 8), mesaMat);
+      tier2.position.set(mx + 2, h * 0.76, mz - 1);
+      tier1.castShadow = tier2.castShadow = true;
+      _worldGroup.add(tier1, tier2);
+      addBoxCollider(mx, mz, rad * 1.65, rad * 1.65, false);
+      _minimapBuildings.push({ x: mx, z: mz, w: rad * 1.6, d: rad * 1.6, color: "#b35d3b" });
+    };
+    addDesertMesa(510, -115, 24, 22);
+    addDesertMesa(335, 130, 18, 16);
+    addDesertMesa(685, 35, 28, 26);
+
+    // Industrial Quarry & Refinery Tanks at (510, 130)
+    [
+      [492, 122],
+      [512, 122],
+      [532, 122],
+      [502, 146],
+    ].forEach(([tx, tz]) => {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(6.5, 6.5, 13, 12), metalMat);
+      tank.position.set(tx, 6.5, tz);
+      tank.castShadow = true;
+      _worldGroup.add(tank);
+      addBoxCollider(tx, tz, 13.5, 13.5, false);
+      _minimapBuildings.push({ x: tx, z: tz, w: 13.5, d: 13.5, color: "#9ea8b4" });
+    });
+
+    // Saguaro Cacti across Redrock Desert (instanced)
+    const cParts = [];
+    const cMain = new THREE.CylinderGeometry(0.32, 0.38, 4.2, 7);
+    cMain.translate(0, 2.1, 0);
+    const cArmL = new THREE.CylinderGeometry(0.22, 0.24, 1.6, 6);
+    cArmL.translate(-0.85, 2.8, 0);
+    const cArmR = new THREE.CylinderGeometry(0.22, 0.24, 1.3, 6);
+    cArmR.translate(0.8, 2.3, 0);
+    const cJointL = new THREE.BoxGeometry(0.9, 0.35, 0.35);
+    cJointL.translate(-0.45, 2.1, 0);
+    const cJointR = new THREE.BoxGeometry(0.85, 0.35, 0.35);
+    cJointR.translate(0.4, 1.8, 0);
+    cParts.push(cMain, cArmL, cArmR, cJointL, cJointR);
+    const cactusGeo = mergeGeos(cParts);
+    const cactusMat = new THREE.MeshStandardMaterial({ color: 0x3b7a3e, roughness: 0.85 });
+    const cactusCoords = [];
+    for (let i = 0; i < 42; i++) {
+      const cx = randRange(265, 710);
+      const cz = randRange(-235, 220);
+      if (isPointOnRoad(cx, cz)) continue;
+      if (Math.hypot(cx - 510, cz - 130) < 42 || Math.hypot(cx - 510, cz + 115) < 35) continue;
+      if (Math.hypot(cx - 335, cz - 130) < 28 || Math.hypot(cx - 685, cz - 35) < 38) continue;
+      cactusCoords.push([cx, cz]);
+    }
+    const cacti = new THREE.InstancedMesh(cactusGeo, cactusMat, cactusCoords.length);
+    const cDummy = new THREE.Object3D();
+    cacti.castShadow = true;
+    for (let i = 0; i < cactusCoords.length; i++) {
+      cDummy.position.set(cactusCoords[i][0], 0, cactusCoords[i][1]);
+      cDummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      const sc = randRange(0.85, 1.35);
+      cDummy.scale.set(sc, sc, sc);
+      cDummy.updateMatrix();
+      cacti.setMatrixAt(i, cDummy.matrix);
+    }
+    cacti.instanceMatrix.needsUpdate = true;
+    _worldGroup.add(cacti);
+  }
+
   function buildStuntRamps() {
     const rampTex = createRampTexture();
     const rampMat = new THREE.MeshLambertMaterial({ map: rampTex });
@@ -2189,6 +2618,12 @@
     addRamp(-162, 92, 10, 16, 3.8, 0, -1, SIDEWALK_HEIGHT);
     // 5. Palm Suburbs Beachfront Ramp (climbs West toward -X)
     addRamp(180, 195, 10, 16, 3.4, -1, 0, SIDEWALK_HEIGHT);
+    // 6. Horizon Airport Cargo Ramp (climbs North toward -Z)
+    addRamp(480, 548, 12, 20, 4.6, 0, -1, 0);
+    // 7. Redrock Desert Canyon Jump (climbs East toward +X)
+    addRamp(340, -10, 11, 18, 4.2, 1, 0, 0);
+    // 8. Redrock Quarry Jump (climbs South toward +Z)
+    addRamp(510, 20, 11, 18, 4.0, 0, 1, 0);
   }
 
   function buildGroundHelipads() {
@@ -2200,6 +2635,8 @@
       { x: 0, y: 0.2, z: -20, name: "Downtown Plaza" },
       { x: -160, y: 0.2, z: -18, name: "Harbor Docks" },
       { x: -90, y: 0.2, z: -90, name: "Redwood Park" },
+      { x: 420, y: 0.2, z: 460, name: "Horizon Airport" },
+      { x: -120, y: 0.2, z: -510, name: "Mountain Lookout" },
     ];
 
     for (let i = 0; i < pads.length; i++) {
@@ -2242,7 +2679,12 @@
     [-135, -45, 45, 135].forEach((coord) => {
       palmCoords.push([coord - 11, -33], [coord + 11, 33]);
     });
-    palmCoords.push([-238, 12], [-238, -12], [-238, 72], [-238, 160], [100, 238], [145, 238]);
+    palmCoords.push(
+      [-238, 12], [-238, -12], [-238, 72], [-238, 160], [100, 238], [145, 238],
+      // Sunburst Beach & Islands palms
+      [238, 300], [238, 360], [238, 440], [238, 520], [238, 620],
+      [-500, 410], [-545, 412], [-492, 465], [-550, 468], [-430, 95], [-430, 145]
+    );
 
     // Build curved segmented palm trunk geometry (6 tapering segments + coconut cluster)
     const trunkParts = [];
@@ -2347,10 +2789,14 @@
       const lz = -180 + Math.sin(ang) * 26;
       if (Math.abs(lx) > 6 || lz < -180) pineCoords.push([lx, lz]);
     }
-    for (let k = 0; k < 55; k++) {
-      const hx = randRange(-315, 130);
-      const hz = randRange(-325, -245);
-      if (!isPointOnRoad(hx, hz)) pineCoords.push([hx, hz]);
+    for (let k = 0; k < 140; k++) {
+      const hx = randRange(-705, 240);
+      const hz = randRange(-705, -245);
+      if (isPointOnRoad(hx, hz)) continue;
+      if (Math.hypot(hx + 120, hz + 510) < 22) continue;
+      if (Math.hypot(hx + 180, hz + 390) < 28) continue;
+      if (Math.hypot(hx + 320, hz + 330) < 28 || Math.hypot(hx - 110, hz + 510) < 28) continue;
+      pineCoords.push([hx, hz]);
     }
 
     const pineTrunkGeo = new THREE.CylinderGeometry(0.28, 0.48, 4.4, 7);
@@ -2702,6 +3148,7 @@
     _colliderGrid = new Map();
     _waterZones = [];
     _piers = [];
+    _islandBoxes = [];
     _ramps = [];
     _boatRamps = [];
     _helipads = [];
@@ -2728,6 +3175,7 @@
     buildHarborDocks();
     buildPalmSuburbs();
     buildRedwoodPark();
+    buildOuterRegions();
     buildStuntRamps();
     buildGroundHelipads();
     buildFoliage();
@@ -2778,11 +3226,11 @@
       }
     }
 
-    // Drifting clouds
+    // Drifting clouds across expanded ±760 sky
     for (let i = 0; i < _clouds.length; i++) {
       const c = _clouds[i];
       c.position.x += c.userData.speed * step;
-      if (c.position.x > 400) c.position.x = -400;
+      if (c.position.x > 840) c.position.x = -840;
     }
 
     // Pulsing neon billboards
@@ -2804,20 +3252,29 @@
     const lanes = [];
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rc = ROAD_COORDS[i];
-      // East-West avenue (vehicles travel along X; stop before West ocean if rc >= -45)
-      const ewMin = rc >= -45 ? -234 : ROAD_MIN;
-      lanes.push({ axis: "x", coord: rc + LANE_OFFSET, dir: 1, min: ewMin, max: ROAD_MAX });
-      lanes.push({ axis: "x", coord: rc - LANE_OFFSET, dir: -1, min: ewMin, max: ROAD_MAX });
-      // North-South avenue (vehicles travel along Z; stop before South ocean if rc <= 45)
-      const nsMax = rc <= 45 ? 234 : ROAD_MAX;
-      lanes.push({ axis: "z", coord: rc - LANE_OFFSET, dir: 1, min: ROAD_MIN, max: nsMax });
-      lanes.push({ axis: "z", coord: rc + LANE_OFFSET, dir: -1, min: ROAD_MIN, max: nsMax });
+      const ew = getRoadRangeEW(rc);
+      const ewMin = ew.min + 8;
+      const ewMax = ew.max - 8;
+      lanes.push({ axis: "x", coord: rc + LANE_OFFSET, dir: 1, min: ewMin, max: ewMax });
+      lanes.push({ axis: "x", coord: rc - LANE_OFFSET, dir: -1, min: ewMin, max: ewMax });
+
+      const ns = getRoadRangeNS(rc);
+      const nsMin = ns.min + 8;
+      const nsMax = ns.max - 8;
+      lanes.push({ axis: "z", coord: rc - LANE_OFFSET, dir: 1, min: nsMin, max: nsMax });
+      lanes.push({ axis: "z", coord: rc + LANE_OFFSET, dir: -1, min: nsMin, max: nsMax });
     }
 
     const intersections = [];
     for (let ix = 0; ix < ROAD_COORDS.length; ix++) {
+      const rx = ROAD_COORDS[ix];
+      const ns = getRoadRangeNS(rx);
       for (let iz = 0; iz < ROAD_COORDS.length; iz++) {
-        intersections.push({ x: ROAD_COORDS[ix], z: ROAD_COORDS[iz] });
+        const rz = ROAD_COORDS[iz];
+        const ew = getRoadRangeEW(rz);
+        if (rz >= ns.min && rz <= ns.max && rx >= ew.min && rx <= ew.max) {
+          intersections.push({ x: rx, z: rz });
+        }
       }
     }
 

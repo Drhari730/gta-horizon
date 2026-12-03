@@ -25,7 +25,7 @@
         }
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 1100);
+        const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 1850);
 
         window.addEventListener('resize', function () {
             camera.aspect = window.innerWidth / window.innerHeight;

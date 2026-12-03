@@ -193,8 +193,9 @@
     const pz = playerState ? Number(playerState.z) || 0 : 0;
     const pyaw = playerState ? Number(playerState.yaw) || 0 : 0;
 
-    // Pixels per world unit (~190px shows 220m diameter around player)
-    const scale = 0.92;
+    // True GTA local radar: fixed 210m view radius centered on the player
+    const viewRadius = 210;
+    const scale = half / viewRadius;
 
     ctx.clearRect(0, 0, size, size);
 
@@ -203,10 +204,15 @@
     ctx.fillRect(0, 0, size, size);
 
     ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, size, size);
+    ctx.clip();
     ctx.translate(half, half);
 
     const toMapX = (wx) => (wx - px) * scale;
     const toMapY = (wz) => (wz - pz) * scale;
+    const rectInView = (mx, my, mw, md) =>
+      !(mx + mw < -half - 4 || mx > half + 4 || my + md < -half - 4 || my > half + 4);
 
     if (worldData) {
       // Water bodies
@@ -214,9 +220,26 @@
         ctx.fillStyle = "#0e3a5c";
         for (let i = 0; i < worldData.water.length; i++) {
           const w = worldData.water[i];
-          const mx = toMapX(w.x) - (w.w * scale) / 2;
-          const my = toMapY(w.z) - (w.d * scale) / 2;
-          ctx.fillRect(mx, my, w.w * scale, w.d * scale);
+          const mw = w.w * scale;
+          const md = w.d * scale;
+          const mx = toMapX(w.x) - mw / 2;
+          const my = toMapY(w.z) - md / 2;
+          if (!rectInView(mx, my, mw, md)) continue;
+          ctx.fillRect(mx, my, mw, md);
+        }
+      }
+
+      // Optional land / island overlays if provided by expanded world
+      if (Array.isArray(worldData.islands)) {
+        for (let i = 0; i < worldData.islands.length; i++) {
+          const isl = worldData.islands[i];
+          const mw = isl.w * scale;
+          const md = isl.d * scale;
+          const mx = toMapX(isl.x) - mw / 2;
+          const my = toMapY(isl.z) - md / 2;
+          if (!rectInView(mx, my, mw, md)) continue;
+          ctx.fillStyle = isl.color || "#3b4a3f";
+          ctx.fillRect(mx, my, mw, md);
         }
       }
 
@@ -225,9 +248,12 @@
         ctx.fillStyle = "#293548";
         for (let i = 0; i < worldData.roads.length; i++) {
           const r = worldData.roads[i];
-          const mx = toMapX(r.x) - (r.w * scale) / 2;
-          const my = toMapY(r.z) - (r.d * scale) / 2;
-          ctx.fillRect(mx, my, r.w * scale, r.d * scale);
+          const mw = Math.max(1.5, r.w * scale);
+          const md = Math.max(1.5, r.d * scale);
+          const mx = toMapX(r.x) - mw / 2;
+          const my = toMapY(r.z) - md / 2;
+          if (!rectInView(mx, my, mw, md)) continue;
+          ctx.fillRect(mx, my, mw, md);
         }
       }
 
@@ -235,42 +261,49 @@
       if (Array.isArray(worldData.buildings)) {
         for (let i = 0; i < worldData.buildings.length; i++) {
           const b = worldData.buildings[i];
-          const mx = toMapX(b.x) - (b.w * scale) / 2;
-          const my = toMapY(b.z) - (b.d * scale) / 2;
-          if (mx > half + 40 || mx + b.w * scale < -half - 40 || my > half + 40 || my + b.d * scale < -half - 40) {
-            continue;
-          }
+          const mw = Math.max(2, b.w * scale);
+          const md = Math.max(2, b.d * scale);
+          const mx = toMapX(b.x) - mw / 2;
+          const my = toMapY(b.z) - md / 2;
+          if (!rectInView(mx, my, mw, md)) continue;
           ctx.fillStyle = b.color || "#475569";
-          ctx.fillRect(mx, my, Math.max(2, b.w * scale), Math.max(2, b.d * scale));
+          ctx.fillRect(mx, my, mw, md);
         }
       }
 
       // World boundary frame
       if (typeof worldData.bounds === "number") {
         const b = worldData.bounds;
-        ctx.strokeStyle = "rgba(248, 113, 113, 0.45)";
+        ctx.strokeStyle = "rgba(248, 113, 113, 0.55)";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(toMapX(-b), toMapY(-b), b * 2 * scale, b * 2 * scale);
       }
     }
 
-    // Pedestrians
+    // Subtle radar range ring (~105m)
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(0, 0, half * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Pedestrians (clipped to local radar)
     if (Array.isArray(pedsList)) {
       for (let i = 0; i < pedsList.length; i++) {
         const ped = pedsList[i];
         if (!ped || ped.alive === false) continue;
         const mx = toMapX(ped.x);
         const my = toMapY(ped.z);
-        if (Math.abs(mx) > half || Math.abs(my) > half) continue;
+        if (Math.abs(mx) > half - 2 || Math.abs(my) > half - 2) continue;
 
         ctx.beginPath();
-        ctx.arc(mx, my, ped.isCop ? 3 : 2, 0, Math.PI * 2);
+        ctx.arc(mx, my, ped.isCop ? 3 : 1.9, 0, Math.PI * 2);
         ctx.fillStyle = ped.isCop ? "#ef4444" : "rgba(226, 232, 240, 0.65)";
         ctx.fill();
       }
     }
 
-    // Vehicles
+    // Vehicles (clipped to local radar)
     const nowSec = performance.now() * 0.006;
     if (Array.isArray(vehiclesList)) {
       for (let i = 0; i < vehiclesList.length; i++) {
@@ -278,7 +311,7 @@
         if (!v) continue;
         const mx = toMapX(v.x);
         const my = toMapY(v.z);
-        if (Math.abs(mx) > half + 6 || Math.abs(my) > half + 6) continue;
+        if (Math.abs(mx) > half + 4 || Math.abs(my) > half + 4) continue;
 
         ctx.save();
         ctx.translate(mx, my);
@@ -306,21 +339,21 @@
           } else {
             ctx.fillStyle = "#94a3b8";
           }
-          ctx.fillRect(-2.5, -4, 5, 8);
+          ctx.fillRect(-2.4, -3.8, 4.8, 7.6);
         }
         ctx.restore();
       }
     }
 
-    // Mission Target Waypoint (with edge clamp arrow when off-radar)
+    // Mission Target Waypoint (edge-pinned directional blip when beyond viewRadius)
     if (missionTarget && typeof missionTarget.x === "number" && typeof missionTarget.z === "number") {
       const tx = toMapX(missionTarget.x);
       const ty = toMapY(missionTarget.z);
       const color = missionTarget.color || "#facc15";
-      const dist = Math.hypot(tx, ty);
-      const maxR = half - 11;
+      const distPx = Math.hypot(tx, ty);
+      const edgeR = half - 11;
 
-      if (dist <= maxR) {
+      if (distPx <= edgeR) {
         const pulse = 5 + Math.sin(nowSec * 1.4) * 2;
         ctx.beginPath();
         ctx.arc(tx, ty, pulse, 0, Math.PI * 2);
@@ -334,15 +367,24 @@
         ctx.fill();
       } else {
         const ang = Math.atan2(ty, tx);
-        const ex = Math.cos(ang) * maxR;
-        const ey = Math.sin(ang) * maxR;
+        const ex = Math.cos(ang) * edgeR;
+        const ey = Math.sin(ang) * edgeR;
         ctx.save();
         ctx.translate(ex, ey);
+
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(10, 14, 23, 0.85)";
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
         ctx.rotate(ang);
         ctx.beginPath();
-        ctx.moveTo(6, 0);
-        ctx.lineTo(-4, -4.5);
-        ctx.lineTo(-4, 4.5);
+        ctx.moveTo(4.5, 0);
+        ctx.lineTo(-3, -3.5);
+        ctx.lineTo(-3, 3.5);
         ctx.closePath();
         ctx.fillStyle = color;
         ctx.fill();
@@ -352,7 +394,6 @@
 
     // Player Chevron at center
     ctx.save();
-    // Standard Three.js yaw: 0 faces +Z or -Z; keep chevron aligned with world heading
     ctx.rotate(-pyaw + Math.PI);
     ctx.beginPath();
     ctx.moveTo(0, -7.5);
@@ -369,11 +410,11 @@
 
     ctx.restore();
 
-    // Subtle radar grid vignette
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+    // Outer radar ring vignette
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(half, half, half - 22, 0, Math.PI * 2);
+    ctx.arc(half, half, half - 18, 0, Math.PI * 2);
     ctx.stroke();
   }
 

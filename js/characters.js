@@ -24,8 +24,8 @@
      *  - setPlayerVisible(visible, x, y, z, yaw)
      */
 
-    const WORLD_LIMIT = 334;
-    const PED_COUNT = 30;
+    const DEFAULT_WORLD_LIMIT = 750;
+    const PED_COUNT = 48;
     const MAX_COPS = 8;
     const PLAYER_RADIUS = 0.52;
     const GRAVITY = -25;
@@ -86,9 +86,20 @@
         return 0;
     }
 
+    function getWorldLimit() {
+        if (window.GTAWorld && typeof window.GTAWorld.getMinimapData === 'function') {
+            const data = window.GTAWorld.getMinimapData();
+            if (data && typeof data.bounds === 'number' && data.bounds > 20) {
+                return data.bounds - 6;
+            }
+        }
+        return DEFAULT_WORLD_LIMIT;
+    }
+
     function worldResolveCollision(x, z, radius, options) {
-        const clampedX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, x));
-        const clampedZ = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, z));
+        const limit = getWorldLimit();
+        const clampedX = Math.max(-limit, Math.min(limit, x));
+        const clampedZ = Math.max(-limit, Math.min(limit, z));
         if (window.GTAWorld && typeof window.GTAWorld.resolveCollision === 'function') {
             return window.GTAWorld.resolveCollision(clampedX, clampedZ, radius, options);
         }
@@ -750,19 +761,26 @@
 
     // ---------- Spawn Location Helpers ----------
     function findSafeWalkSpot(nearX, nearZ, minRadius, maxRadius) {
+        const limit = getWorldLimit();
         const net = (window.GTAWorld && typeof window.GTAWorld.getRoadNetwork === 'function')
             ? window.GTAWorld.getRoadNetwork()
             : null;
+        const outerZones = [
+            { xMin: -320, xMax: -255, zMin: -230, zMax: 230 },  // Sunburst Beach
+            { xMin: 290, xMax: 610, zMin: 290, zMax: 600 },    // Horizon International Airport
+            { xMin: -260, xMax: 260, zMin: -620, zMax: -280 }, // Redwood Canyon & Countryside
+            { xMin: 290, xMax: 620, zMin: -240, zMax: 230 }    // Redrock Desert & Quarry
+        ];
 
-        for (let attempt = 0; attempt < 40; attempt++) {
+        for (let attempt = 0; attempt < 48; attempt++) {
             let x, z;
             let preferredYaw = null;
-            if (nearX != null && nearZ != null && attempt < 24) {
+            if (nearX != null && nearZ != null && attempt < 26) {
                 const ang = Math.random() * Math.PI * 2;
                 const dist = randRange(minRadius || 16, maxRadius || 40);
                 x = nearX + Math.cos(ang) * dist;
                 z = nearZ + Math.sin(ang) * dist;
-            } else if (net && Array.isArray(net.sidewalkBounds) && net.sidewalkBounds.length > 0 && Math.random() < 0.85) {
+            } else if (net && Array.isArray(net.sidewalkBounds) && net.sidewalkBounds.length > 0 && Math.random() < 0.72) {
                 const sw = pickRandom(net.sidewalkBounds);
                 const hw = Math.max(0.8, (sw.w || 5) * 0.34);
                 const hd = Math.max(0.8, (sw.d || 5) * 0.34);
@@ -771,17 +789,22 @@
                 preferredYaw = (sw.w || 0) >= (sw.d || 0)
                     ? (Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2)
                     : (Math.random() < 0.5 ? 0 : Math.PI);
+            } else if (Math.random() < 0.65) {
+                const zBox = pickRandom(outerZones);
+                x = randRange(zBox.xMin, zBox.xMax);
+                z = randRange(zBox.zMin, zBox.zMax);
             } else {
-                x = randRange(-260, 260);
-                z = randRange(-260, 260);
+                const span = Math.max(260, limit - 40);
+                x = randRange(-span, span);
+                z = randRange(-span, span);
             }
 
-            if (Math.abs(x) > WORLD_LIMIT - 10 || Math.abs(z) > WORLD_LIMIT - 10) continue;
+            if (Math.abs(x) > limit - 10 || Math.abs(z) > limit - 10) continue;
             if (worldIsWater(x, z)) continue;
             const res = worldResolveCollision(x, z, 0.85);
             if (!res.hit && !worldIsWater(res.x, res.z)) {
                 const gh = worldGroundHeight(res.x, res.z);
-                if (gh >= -0.05 && gh < 2.5) {
+                if (gh >= -0.05 && gh < 6.5) {
                     return { x: res.x, y: gh, z: res.z, yaw: preferredYaw };
                 }
             }
@@ -880,12 +903,32 @@
             { type: 'cash', x: -88, z: -88, val: 60 },
             { type: 'health', x: 92, z: 92, val: 35 },
             { type: 'armor', x: 95, z: -88, val: 35 },
-            { type: 'cash', x: -95, z: 90, val: 70 }
+            { type: 'cash', x: -95, z: 90, val: 70 },
+            // Sunburst Beach
+            { type: 'cash', x: -285, z: -120, val: 85 },
+            { type: 'health', x: -290, z: 45, val: 35 },
+            { type: 'armor', x: -280, z: 165, val: 40 },
+            { type: 'cash', x: -295, z: -20, val: 75 },
+            // Horizon International Airport
+            { type: 'cash', x: 360, z: 340, val: 100 },
+            { type: 'armor', x: 425, z: 450, val: 50 },
+            { type: 'health', x: 520, z: 470, val: 40 },
+            { type: 'cash', x: 380, z: 540, val: 95 },
+            // Redwood Canyon & Countryside
+            { type: 'cash', x: -120, z: -420, val: 80 },
+            { type: 'health', x: 40, z: -475, val: 40 },
+            { type: 'armor', x: 160, z: -390, val: 40 },
+            { type: 'cash', x: -55, z: -555, val: 90 },
+            // Redrock Desert & Quarry
+            { type: 'cash', x: 380, z: -80, val: 85 },
+            { type: 'health', x: 480, z: 60, val: 40 },
+            { type: 'armor', x: 530, z: -155, val: 45 },
+            { type: 'cash', x: 415, z: 145, val: 80 }
         ];
 
         for (let i = 0; i < staticSpots.length; i++) {
             const sp = staticSpots[i];
-            const safe = findSafeWalkSpot(sp.x, sp.z, 0, 14);
+            const safe = findSafeWalkSpot(sp.x, sp.z, 0, 26);
             spawnPickup(sp.type, safe.x, safe.z, sp.val, true);
         }
     }
@@ -1801,7 +1844,8 @@
             const nextX = p.x + dirX * curSpeed * dt;
             const nextZ = p.z + dirZ * curSpeed * dt;
             const res = worldResolveCollision(nextX, nextZ, 0.45);
-            if (res.hit || Math.abs(nextX) >= WORLD_LIMIT - 2 || Math.abs(nextZ) >= WORLD_LIMIT - 2) {
+            const limit = getWorldLimit();
+            if (res.hit || Math.abs(nextX) >= limit - 2 || Math.abs(nextZ) >= limit - 2) {
                 p.yaw = clampAngle(p.yaw + (Math.random() < 0.5 ? Math.PI / 2 : Math.PI));
             }
             p.x = res.x;
@@ -1941,7 +1985,8 @@
             b.z += b.vz * dt;
             b.mesh.position.set(b.x, b.y, b.z);
 
-            let remove = b.life <= 0 || Math.abs(b.x) > WORLD_LIMIT || Math.abs(b.z) > WORLD_LIMIT;
+            const limit = getWorldLimit();
+            let remove = b.life <= 0 || Math.abs(b.x) > limit || Math.abs(b.z) > limit;
 
             if (!remove) {
                 const res = worldResolveCollision(b.x, b.z, 0.2, { allowWater: true });

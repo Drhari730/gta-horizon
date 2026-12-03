@@ -171,11 +171,21 @@
     return 0;
   }
 
+  function getWorldBound() {
+    if (window.GTAWorld && typeof window.GTAWorld.getMinimapData === "function") {
+      const mm = window.GTAWorld.getMinimapData();
+      if (mm && typeof mm.bounds === "number" && mm.bounds > 0) {
+        return mm.bounds - 10;
+      }
+    }
+    return 750;
+  }
+
   function safeResolveCollision(x, z, radius, options) {
     if (window.GTAWorld && typeof window.GTAWorld.resolveCollision === "function") {
       return window.GTAWorld.resolveCollision(x, z, radius, options);
     }
-    const lim = 334 - radius;
+    const lim = getWorldBound() - radius;
     let nx = x;
     let nz = z;
     let hit = false;
@@ -1451,14 +1461,15 @@
     const lanes = net.lanes;
     const trafficTypes = ["sedan", "sedan", "taxi", "truck", "muscle", "sports", "police"];
 
-    // 1. Spawn 18 autonomous traffic vehicles along lanes
-    const trafficCount = 18;
+    // 1. Spawn 24 autonomous traffic vehicles across all city & outer highway lanes
+    const bnd = getWorldBound();
+    const trafficCount = 24;
     for (let i = 0; i < trafficCount; i++) {
       const lane = lanes[i % lanes.length];
+      const minP = (lane.min !== undefined ? lane.min : -bnd) + 25;
+      const maxP = (lane.max !== undefined ? lane.max : bnd) - 25;
       let placed = false;
       for (let attempt = 0; attempt < 8; attempt++) {
-        const minP = (lane.min !== undefined ? lane.min : -300) + 25;
-        const maxP = (lane.max !== undefined ? lane.max : 300) - 25;
         const prog = randRange(minP, maxP);
         const pos = positionOnLane(lane, prog);
         const res = safeResolveCollision(pos.x, pos.z, 2.2);
@@ -1473,7 +1484,7 @@
           }
         }
         if (tooClose) continue;
-        const type = i === 0 ? "police" : i === 3 ? "sports" : i === 5 ? "taxi" : pick(trafficTypes);
+        const type = i === 0 || i === 14 ? "police" : i === 3 || i === 18 ? "sports" : i === 5 ? "taxi" : pick(trafficTypes);
         createVehicle(type, pos.x, pos.z, laneToYaw(lane), {
           isTraffic: true,
           lane,
@@ -1482,15 +1493,16 @@
         break;
       }
       if (!placed) {
-        const pos = positionOnLane(lane, randRange(-200, 200));
-        createVehicle(pick(trafficTypes), pos.x, pos.z, laneToYaw(lane), {
+        const pos = positionOnLane(lane, randRange(minP, maxP));
+        const res = safeResolveCollision(pos.x, pos.z, 2.2);
+        createVehicle(pick(trafficTypes), res.x, res.z, laneToYaw(lane), {
           isTraffic: true,
           lane,
         });
       }
     }
 
-    // 2. Spawn 8 parked cars ready to steal near player start & across districts
+    // 2. Spawn parked cars ready to steal across city, Airport, Beach, Countryside & Desert
     const parkedSpots = [
       { type: "sports", x: 16, z: 18, yaw: Math.PI / 2 },
       { type: "muscle", x: -18, z: -26, yaw: 0 },
@@ -1500,6 +1512,13 @@
       { type: "sports", x: 120, z: -120, yaw: Math.PI / 2 },
       { type: "police", x: -115, z: -40, yaw: 0 },
       { type: "sedan", x: -145, z: 130, yaw: -Math.PI / 2 },
+      // Outer expanded zones: Airport, Sunburst Beach, Redwood Canyon, Redrock Desert
+      { type: "sports", x: 350, z: 320, yaw: Math.PI / 2 },
+      { type: "truck", x: 455, z: 380, yaw: -Math.PI / 2 },
+      { type: "muscle", x: -232, z: 95, yaw: 0 },
+      { type: "truck", x: -110, z: -360, yaw: Math.PI },
+      { type: "sedan", x: 95, z: -440, yaw: Math.PI / 2 },
+      { type: "muscle", x: 420, z: -120, yaw: 0 },
     ];
 
     for (const spot of parkedSpots) {
@@ -1520,7 +1539,7 @@
       createVehicle(spot.type, res2.x, res2.z, spot.yaw, { isParked: true });
     }
 
-    // 3. Spawn 3-4 drivable speedboats near Harbor Docks piers/ramps
+    // 3. Spawn drivable speedboats at ALL Harbor, Beach & Island spawns
     const boatSpawns =
       window.GTAWorld && typeof window.GTAWorld.getBoatSpawns === "function"
         ? window.GTAWorld.getBoatSpawns()
@@ -1532,7 +1551,7 @@
       { x: -112, z: 266, yaw: -Math.PI / 2 },
     ];
     const boatList = Array.isArray(boatSpawns) && boatSpawns.length > 0 ? boatSpawns : defaultBoats;
-    for (let i = 0; i < Math.min(4, boatList.length); i++) {
+    for (let i = 0; i < boatList.length; i++) {
       const b = boatList[i];
       const res = safeResolveCollision(b.x, b.z, 2.4, { allowWater: true, keepInWater: true });
       createVehicle("boat", res.x, res.z, b.yaw !== undefined ? b.yaw : 0, {
@@ -1541,7 +1560,7 @@
       });
     }
 
-    // 4. Spawn 2-3 drivable helicopters at Helipads
+    // 4. Spawn drivable helicopters at ALL Helipads (City, Airport, Mountain Lookout)
     const heliPads =
       window.GTAWorld && typeof window.GTAWorld.getHelipads === "function"
         ? window.GTAWorld.getHelipads()
@@ -1552,7 +1571,7 @@
       { x: 18, z: -135, yaw: Math.PI },
     ];
     const heliList = Array.isArray(heliPads) && heliPads.length > 0 ? heliPads : defaultHelis;
-    for (let i = 0; i < Math.min(3, heliList.length); i++) {
+    for (let i = 0; i < heliList.length; i++) {
       const h = heliList[i];
       const res = safeResolveCollision(h.x, h.z, 2.6);
       createVehicle("helicopter", res.x, res.z, h.yaw !== undefined ? h.yaw : 0, {
@@ -1789,12 +1808,16 @@
 
   function chooseNextLaneAtIntersection(v, intersection) {
     const net = getNetwork();
+    const bnd = getWorldBound();
     const currentAxis = v.lane ? v.lane.axis : "z";
     const targetAxis = currentAxis === "x" ? "z" : "x";
     const candidates = net.lanes.filter((l) => {
       if (l.axis !== targetAxis) return false;
       const refCoord = targetAxis === "z" ? intersection.x : intersection.z;
-      return Math.abs(l.coord - refCoord) <= 8;
+      const alongCoord = targetAxis === "z" ? intersection.z : intersection.x;
+      const lMin = l.min !== undefined ? l.min : -bnd;
+      const lMax = l.max !== undefined ? l.max : bnd;
+      return Math.abs(l.coord - refCoord) <= 8 && alongCoord >= lMin - 10 && alongCoord <= lMax + 10;
     });
     if (candidates.length === 0) return null;
     return pick(candidates);
@@ -1802,10 +1825,16 @@
 
   function findNearestLane(x, z) {
     const net = getNetwork();
+    const bnd = getWorldBound();
     let best = net.lanes[0];
     let bestDist = Infinity;
     for (const lane of net.lanes) {
-      const d = lane.axis === "x" ? Math.abs(z - lane.coord) : Math.abs(x - lane.coord);
+      const perp = lane.axis === "x" ? Math.abs(z - lane.coord) : Math.abs(x - lane.coord);
+      const along = lane.axis === "x" ? x : z;
+      const lMin = lane.min !== undefined ? lane.min : -bnd;
+      const lMax = lane.max !== undefined ? lane.max : bnd;
+      const outPenalty = along < lMin ? lMin - along : along > lMax ? along - lMax : 0;
+      const d = perp + outPenalty * 1.5;
       if (d < bestDist) {
         bestDist = d;
         best = lane;
@@ -1886,8 +1915,9 @@
 
     // Reverse/turn around near lane limits
     const activeLane = v.lane;
-    const minB = activeLane.min !== undefined ? activeLane.min : -305;
-    const maxB = activeLane.max !== undefined ? activeLane.max : 305;
+    const bnd = getWorldBound();
+    const minB = activeLane.min !== undefined ? activeLane.min : -bnd;
+    const maxB = activeLane.max !== undefined ? activeLane.max : bnd;
     const posAlong = activeLane.axis === "x" ? v.x : v.z;
     if ((activeLane.dir > 0 && posAlong > maxB - 14) || (activeLane.dir < 0 && posAlong < minB + 14)) {
       // Switch to opposite direction lane on same street
@@ -2117,12 +2147,15 @@
 
     // Spawn additional police cruisers on nearby road lanes if still short
     const net = getNetwork();
-    while (activePursuit.length < desiredCops && vehicles.length < 38) {
+    const bnd = getWorldBound();
+    while (activePursuit.length < desiredCops && vehicles.length < 64) {
       let spawnX = playerState.x + randRange(-95, 95);
       let spawnZ = playerState.z + randRange(-95, 95);
-      const lane = pick(net.lanes);
+      const lane = findNearestLane(playerState.x, playerState.z) || pick(net.lanes);
+      const lMin = (lane.min !== undefined ? lane.min : -bnd) + 14;
+      const lMax = (lane.max !== undefined ? lane.max : bnd) - 14;
       const along = (lane.axis === "x" ? playerState.x : playerState.z) + (Math.random() > 0.5 ? 72 : -72);
-      const clamped = Math.max(-295, Math.min(295, along));
+      const clamped = Math.max(lMin, Math.min(lMax, along));
       const pos = positionOnLane(lane, clamped);
       const distSq = (pos.x - playerState.x) ** 2 + (pos.z - playerState.z) ** 2;
       if (distSq > 45 * 45) {

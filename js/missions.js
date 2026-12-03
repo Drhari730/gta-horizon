@@ -15,12 +15,16 @@
     let lastObservedCash = null;
     let pauseTimer = 0;
 
-    // Exact clear district road/ramp coordinates aligned with GTAWorld
+    // Exact clear district road, runway, island, and ramp coordinates aligned with GTAWorld (±760)
     const WAYPOINTS = {
         harborPickup: { x: -180, z: 135, color: '#00e5ff' },
         downtownDrop: { x: 0, z: 45, color: '#ff33cc' },
         suburbsChopShop: { x: 180, z: 45, color: '#ffaa00' },
-        stuntRamp: { x: -90, z: -175, color: '#39ff14' }
+        stuntRamp: { x: -90, z: -175, color: '#39ff14' },
+        airportApron: { x: 420, z: 460, color: '#38bdf8' },
+        airportRunwayEnd: { x: 590, z: 440, color: '#f43f5e' },
+        islandShore: { x: -505, z: 440, color: '#2dd4bf' },
+        desertRamp: { x: 340, z: -10, color: '#f97316' }
     };
 
     const KNOWN_RAMPS = [
@@ -28,7 +32,15 @@
         { x: 92, z: 106 },
         { x: -90, z: -175 },
         { x: -162, z: 92 },
-        { x: 180, z: 195 }
+        { x: 180, z: 195 },
+        { x: 480, z: 548 },
+        { x: 340, z: -10 },
+        { x: 510, z: 20 }
+    ];
+
+    const DESERT_RAMPS = [
+        { x: 340, z: -10 },
+        { x: 510, z: 20 }
     ];
 
     const MISSIONS = [
@@ -38,14 +50,29 @@
             reward: 500
         },
         {
+            id: 'airport_jet_run',
+            title: 'Airport Jet Run',
+            reward: 750
+        },
+        {
             id: 'grand_theft_sports',
             title: 'Grand Theft Sports',
             reward: 450
         },
         {
+            id: 'island_boat_express',
+            title: 'Island Boat Express',
+            reward: 650
+        },
+        {
             id: 'heat_escape',
             title: 'Heat Escape',
             reward: 600
+        },
+        {
+            id: 'desert_stunt_jump',
+            title: 'Desert Stunt Jump',
+            reward: 550
         },
         {
             id: 'stunt_park_air',
@@ -70,7 +97,7 @@
     function createBeacon(scene) {
         beaconGroup = new THREE.Group();
 
-        const outerGeo = new THREE.CylinderGeometry(2.8, 2.8, 44, 24, 1, true);
+        const outerGeo = new THREE.CylinderGeometry(2.8, 2.8, 48, 24, 1, true);
         const outerMat = new THREE.MeshBasicMaterial({
             color: 0x00e5ff,
             transparent: true,
@@ -79,10 +106,10 @@
             depthWrite: false
         });
         outerBeam = new THREE.Mesh(outerGeo, outerMat);
-        outerBeam.position.y = 22;
+        outerBeam.position.y = 24;
         beaconGroup.add(outerBeam);
 
-        const innerGeo = new THREE.CylinderGeometry(0.95, 0.95, 44, 16, 1, true);
+        const innerGeo = new THREE.CylinderGeometry(0.95, 0.95, 48, 16, 1, true);
         const innerMat = new THREE.MeshBasicMaterial({
             color: 0xffffff,
             transparent: true,
@@ -91,7 +118,7 @@
             depthWrite: false
         });
         innerBeam = new THREE.Mesh(innerGeo, innerMat);
-        innerBeam.position.y = 22;
+        innerBeam.position.y = 24;
         beaconGroup.add(innerBeam);
 
         const ringGeo = new THREE.TorusGeometry(3.2, 0.22, 10, 36);
@@ -152,9 +179,9 @@
         return Math.sqrt(dx * dx + dz * dz);
     }
 
-    function isNearAnyRamp(px, pz) {
-        for (let i = 0; i < KNOWN_RAMPS.length; i++) {
-            if (dist2D(px, pz, KNOWN_RAMPS[i].x, KNOWN_RAMPS[i].z) < 34) {
+    function isNearRampList(px, pz, ramps) {
+        for (let i = 0; i < ramps.length; i++) {
+            if (dist2D(px, pz, ramps[i].x, ramps[i].z) < 34) {
                 return true;
             }
         }
@@ -182,17 +209,13 @@
             pauseTimer = 0;
             animTime = 0;
 
-            const h = snapToSafeSpot(WAYPOINTS.harborPickup.x, WAYPOINTS.harborPickup.z, 3.5);
-            WAYPOINTS.harborPickup.x = h.x;
-            WAYPOINTS.harborPickup.z = h.z;
-
-            const d = snapToSafeSpot(WAYPOINTS.downtownDrop.x, WAYPOINTS.downtownDrop.z, 3.5);
-            WAYPOINTS.downtownDrop.x = d.x;
-            WAYPOINTS.downtownDrop.z = d.z;
-
-            const s = snapToSafeSpot(WAYPOINTS.suburbsChopShop.x, WAYPOINTS.suburbsChopShop.z, 3.5);
-            WAYPOINTS.suburbsChopShop.x = s.x;
-            WAYPOINTS.suburbsChopShop.z = s.z;
+            const safeKeys = ['harborPickup', 'downtownDrop', 'suburbsChopShop', 'airportApron', 'airportRunwayEnd', 'islandShore'];
+            for (let i = 0; i < safeKeys.length; i++) {
+                const wp = WAYPOINTS[safeKeys[i]];
+                const snapped = snapToSafeSpot(wp.x, wp.z, 3.5);
+                wp.x = snapped.x;
+                wp.z = snapped.z;
+            }
 
             if (beaconGroup && sceneRef) {
                 sceneRef.remove(beaconGroup);
@@ -253,6 +276,21 @@
                         completedText = `${m.title} Passed! +$${m.reward}`;
                     }
                 }
+            } else if (m.id === 'airport_jet_run') {
+                if (stage === 0) {
+                    target = WAYPOINTS.airportApron;
+                    desc = 'Head to Horizon International Airport terminal apron (SE).';
+                    if (dist2D(px, pz, target.x, target.z) < 10.0) {
+                        stage = 1;
+                    }
+                } else {
+                    target = WAYPOINTS.airportRunwayEnd;
+                    desc = 'Race or fly down the main runway to the east beacon!';
+                    if (dist2D(px, pz, target.x, target.z) < 11.0) {
+                        cashReward = m.reward;
+                        completedText = `${m.title} Passed! +$${m.reward}`;
+                    }
+                }
             } else if (m.id === 'grand_theft_sports') {
                 const inFastCar = !!(currentVehicle && (currentVehicle.type === 'sports' || currentVehicle.type === 'muscle'));
                 if (stage === 0) {
@@ -272,6 +310,13 @@
                         }
                     }
                 }
+            } else if (m.id === 'island_boat_express') {
+                target = WAYPOINTS.islandShore;
+                desc = 'Cross the ocean by speedboat, bridge, or helicopter to Tropical Cove Island!';
+                if (dist2D(px, pz, target.x, target.z) < 14.0) {
+                    cashReward = m.reward;
+                    completedText = `${m.title} Passed! +$${m.reward}`;
+                }
             } else if (m.id === 'heat_escape') {
                 const wanted = playerState ? playerState.wanted : 0;
                 if (stage === 0) {
@@ -286,14 +331,25 @@
                         completedText = `${m.title} Passed! +$${m.reward}`;
                     }
                 }
+            } else if (m.id === 'desert_stunt_jump') {
+                target = WAYPOINTS.desertRamp;
+                const groundHere = (window.GTAWorld && typeof window.GTAWorld.getGroundHeight === 'function')
+                    ? window.GTAWorld.getGroundHeight(px, pz)
+                    : 0;
+                const airborneHeight = py - groundHere;
+                desc = 'Hit the Redrock Desert canyon stunt ramp at high speed!';
+                if (isNearRampList(px, pz, DESERT_RAMPS) && (py > 2.0 || airborneHeight > 1.2) && speed > 13) {
+                    cashReward = m.reward;
+                    completedText = `${m.title} Passed! +$${m.reward}`;
+                }
             } else if (m.id === 'stunt_park_air') {
                 target = WAYPOINTS.stuntRamp;
                 const groundHere = (window.GTAWorld && typeof window.GTAWorld.getGroundHeight === 'function')
                     ? window.GTAWorld.getGroundHeight(px, pz)
                     : 0;
                 const airborneHeight = py - groundHere;
-                desc = 'Hit the Redwood Park or Downtown stunt ramp at high speed!';
-                const onRamp = isNearAnyRamp(px, pz);
+                desc = 'Hit any city, park, airport, or desert stunt ramp at high speed!';
+                const onRamp = isNearRampList(px, pz, KNOWN_RAMPS);
                 if ((onRamp && (py > 2.0 || airborneHeight > 1.2) && speed > 13) || (py > 3.2 && speed > 16)) {
                     cashReward = m.reward;
                     completedText = `${m.title} Passed! +$${m.reward}`;
