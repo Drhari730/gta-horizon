@@ -35,7 +35,7 @@
 
         // --- Initialize World & Subsystems ---
         if (window.GTAWorld && typeof window.GTAWorld.init === 'function') {
-            window.GTAWorld.init(scene);
+            window.GTAWorld.init(scene, renderer);
         }
 
         // Ensure crisp 2048x2048 directional shadow map
@@ -701,9 +701,9 @@
                 camYaw = lerpAngle(camYaw, targetYaw, Math.min(1, dt * (isHeli ? 2.4 : 3.4)));
             }
 
-            const dist = isHeli ? Math.max(camDist, 14.2) : (isBoat ? Math.max(camDist, 10.6) : (inCar ? Math.max(camDist, 8.8) : Math.min(camDist, 5.8)));
-            const targetHeight = isHeli ? 2.5 : (inCar ? 1.75 : 1.68);
-            const shoulderOffset = inCar ? 0 : 0.65;
+            const dist = isHeli ? Math.max(camDist, 14.2) : (isBoat ? Math.max(camDist, 10.6) : (inCar ? Math.max(camDist, 8.8) : Math.min(camDist, 5.4)));
+            const targetHeight = isHeli ? 2.5 : (inCar ? 1.75 : 1.58);
+            const shoulderOffset = inCar ? 0 : 0.62;
             const rightX = Math.cos(camYaw) * shoulderOffset;
             const rightZ = -Math.sin(camYaw) * shoulderOffset;
             const lookTarget = new THREE.Vector3(playerState.x + rightX, playerState.y + targetHeight, playerState.z + rightZ);
