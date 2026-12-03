@@ -33,6 +33,9 @@
   let _waterZones = [];
   let _piers = [];
   let _ramps = [];
+  let _boatRamps = [];
+  let _helipads = [];
+  let _boatSpawns = [];
   let _minimapBuildings = [];
   let _minimapRoads = [];
   let _minimapWater = [];
@@ -59,8 +62,8 @@
   let _animTime = 0;
 
   // Cached reusable colors for atmosphere
-  const _cDayZenith = new THREE.Color(0x1f6fd6);
-  const _cDayHorizon = new THREE.Color(0x9bd2ff);
+  const _cDayZenith = new THREE.Color(0x1668d9);
+  const _cDayHorizon = new THREE.Color(0x88ccff);
   const _cDawnZenith = new THREE.Color(0x3a488c);
   const _cDawnHorizon = new THREE.Color(0xff9266);
   const _cDuskZenith = new THREE.Color(0x2c2b6b);
@@ -71,8 +74,8 @@
   const _cHorizon = new THREE.Color();
   const _cSun = new THREE.Color();
   const _cFog = new THREE.Color();
-  const _cWaterDay = new THREE.Color(0x166d9c);
-  const _cWaterNight = new THREE.Color(0x091c33);
+  const _cWaterDay = new THREE.Color(0x1889c4);
+  const _cWaterNight = new THREE.Color(0x0a2442);
   const _cCloudDay = new THREE.Color(0xffffff);
   const _cCloudSunset = new THREE.Color(0xffb399);
   const _cCloudNight = new THREE.Color(0x283452);
@@ -125,13 +128,25 @@
 
   // ---------- Geometry / Zone Queries ----------
 
+  function getRoadRangeNS(rx) {
+    return { min: -328, max: rx <= 45 ? 242 : 328 };
+  }
+
+  function getRoadRangeEW(rz) {
+    return { min: rz >= -45 ? -242 : -328, max: 328 };
+  }
+
   function isPointOnRoad(x, z) {
-    if (x < ROAD_MIN - ROAD_HALF || x > ROAD_MAX + ROAD_HALF) return false;
-    if (z < ROAD_MIN - ROAD_HALF || z > ROAD_MAX + ROAD_HALF) return false;
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rc = ROAD_COORDS[i];
-      if (Math.abs(x - rc) <= ROAD_HALF && z >= ROAD_MIN - 8 && z <= ROAD_MAX + 8) return true;
-      if (Math.abs(z - rc) <= ROAD_HALF && x >= ROAD_MIN - 8 && x <= ROAD_MAX + 8) return true;
+      if (Math.abs(x - rc) <= ROAD_HALF) {
+        const rng = getRoadRangeNS(rc);
+        if (z >= rng.min && z <= rng.max) return true;
+      }
+      if (Math.abs(z - rc) <= ROAD_HALF) {
+        const rng = getRoadRangeEW(rc);
+        if (x >= rng.min && x <= rng.max) return true;
+      }
     }
     return false;
   }
@@ -212,6 +227,17 @@
       }
     }
 
+    // Check coastal boat-launch ramps
+    for (let i = 0; i < _boatRamps.length; i++) {
+      const b = _boatRamps[i];
+      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) {
+        const t = b.axis === "x"
+          ? (b.maxX - x) / (b.maxX - b.minX)
+          : (z - b.minZ) / (b.maxZ - b.minZ);
+        return -0.65 * clamp(t, 0, 1);
+      }
+    }
+
     if (isPointOnPier(x, z)) return 0.28;
     if (isPointOnRoad(x, z)) return 0;
 
@@ -229,8 +255,37 @@
     return 0;
   }
 
-  function resolveCollision(x, z, radius) {
+  function resolveAABB(px, pz, r, minX, maxX, minZ, maxZ) {
+    const closestX = clamp(px, minX, maxX);
+    const closestZ = clamp(pz, minZ, maxZ);
+    const dx = px - closestX;
+    const dz = pz - closestZ;
+    const distSq = dx * dx + dz * dz;
+
+    if (distSq === 0) {
+      const dl = px - minX;
+      const dr = maxX - px;
+      const dt = pz - minZ;
+      const db = maxZ - pz;
+      const m = Math.min(dl, dr, dt, db);
+      if (m === dl) px = minX - r;
+      else if (m === dr) px = maxX + r;
+      else if (m === dt) pz = minZ - r;
+      else pz = maxZ + r;
+      return { x: px, z: pz, hit: true };
+    } else if (distSq < r * r) {
+      const dist = Math.sqrt(distSq);
+      const push = (r - dist) / dist;
+      return { x: px + dx * push, z: pz + dz * push, hit: true };
+    }
+    return { x: px, z: pz, hit: false };
+  }
+
+  function resolveCollision(x, z, radius, options) {
     const r = radius > 0 ? radius : 0.6;
+    const opts = options || {};
+    const allowWater = !!opts.allowWater;
+    const ignoreBuildings = !!opts.ignoreBuildings;
     let px = x;
     let pz = z;
     let hit = false;
@@ -251,6 +306,45 @@
       hit = true;
     }
 
+    // Boats (opts.keepInWater) stay inside navigable sea & bounce off piers/land
+    if (opts.keepInWater) {
+      for (let pass = 0; pass < 2; pass++) {
+        // Keep clear of wooden piers
+        for (let i = 0; i < _piers.length; i++) {
+          const p = _piers[i];
+          const res = resolveAABB(px, pz, r, p.minX, p.maxX, p.minZ, p.maxZ);
+          if (res.hit) {
+            px = res.x;
+            pz = res.z;
+            hit = true;
+          }
+        }
+        // Keep inside L-shaped navigable ocean (West Sea [-340..-244, -44..340] U South Sea [-340..115, 244..340])
+        if (pz < -44 + r) {
+          pz = -44 + r;
+          hit = true;
+        }
+        if (px > -244 - r && pz < 244 + r) {
+          const pushWest = px - (-244 - r);
+          const pushSouth = (244 + r) - pz;
+          if (pushWest < pushSouth) {
+            px = -244 - r;
+          } else {
+            pz = 244 + r;
+          }
+          hit = true;
+        }
+        if (px > 115 - r && pz >= 244 - r) {
+          px = 115 - r;
+          hit = true;
+        }
+      }
+    }
+
+    if (ignoreBuildings && allowWater) {
+      return { x: px, z: pz, hit: hit };
+    }
+
     for (let pass = 0; pass < 2; pass++) {
       const gx0 = Math.floor((px - r - 1) / CELL_SIZE);
       const gx1 = Math.floor((px + r + 1) / CELL_SIZE);
@@ -268,29 +362,13 @@
             checked.add(idx);
 
             const c = _colliders[idx];
-            const closestX = clamp(px, c.minX, c.maxX);
-            const closestZ = clamp(pz, c.minZ, c.maxZ);
-            const dx = px - closestX;
-            const dz = pz - closestZ;
-            const distSq = dx * dx + dz * dz;
+            if (c.isWater && allowWater) continue;
+            if (!c.isWater && ignoreBuildings) continue;
 
-            if (distSq === 0) {
-              // Inside AABB: push out through nearest face
-              const dl = px - c.minX;
-              const dr = c.maxX - px;
-              const dt = pz - c.minZ;
-              const db = c.maxZ - pz;
-              const m = Math.min(dl, dr, dt, db);
-              if (m === dl) px = c.minX - r;
-              else if (m === dr) px = c.maxX + r;
-              else if (m === dt) pz = c.minZ - r;
-              else pz = c.maxZ + r;
-              hit = true;
-            } else if (distSq < r * r) {
-              const dist = Math.sqrt(distSq);
-              const push = (r - dist) / dist;
-              px += dx * push;
-              pz += dz * push;
+            const res = resolveAABB(px, pz, r, c.minX, c.maxX, c.minZ, c.maxZ);
+            if (res.hit) {
+              px = res.x;
+              pz = res.z;
               hit = true;
             }
           }
@@ -313,72 +391,72 @@
   function createAsphaltTexture() {
     const c = makeCanvas(256, 256);
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#262a31";
+    ctx.fillStyle = "#1e2228";
     ctx.fillRect(0, 0, 256, 256);
 
-    // Subtle aggregate grain
-    for (let i = 0; i < 3200; i++) {
+    // Subtle crisp asphalt grain
+    for (let i = 0; i < 2800; i++) {
       const x = Math.random() * 256;
       const y = Math.random() * 256;
-      const v = 32 + Math.floor(Math.random() * 26);
-      ctx.fillStyle = "rgb(" + v + "," + (v + 2) + "," + (v + 6) + ")";
+      const v = 24 + Math.floor(Math.random() * 22);
+      ctx.fillStyle = "rgb(" + v + "," + (v + 2) + "," + (v + 5) + ")";
       ctx.fillRect(x, y, 2, 2);
     }
 
-    // Road edge white lines
-    ctx.fillStyle = "rgba(235, 240, 248, 0.72)";
-    ctx.fillRect(6, 0, 3, 256);
-    ctx.fillRect(247, 0, 3, 256);
+    // Crisp white road edge lines
+    ctx.fillStyle = "rgba(248, 250, 255, 0.92)";
+    ctx.fillRect(5, 0, 4, 256);
+    ctx.fillRect(247, 0, 4, 256);
 
-    // Double yellow center line
-    ctx.fillStyle = "#e6b830";
-    ctx.fillRect(123, 0, 3, 256);
-    ctx.fillRect(130, 0, 3, 256);
+    // High-contrast double yellow center line
+    ctx.fillStyle = "#ffd12e";
+    ctx.fillRect(122, 0, 4, 256);
+    ctx.fillRect(130, 0, 4, 256);
 
     const tex = new THREE.CanvasTexture(c);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(1, 26);
-    tex.anisotropy = 4;
+    tex.anisotropy = 8;
     return tex;
   }
 
   function createIntersectionTexture() {
     const c = makeCanvas(256, 256);
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#242830";
+    ctx.fillStyle = "#1d2128";
     ctx.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 1800; i++) {
-      const v = 30 + Math.floor(Math.random() * 22);
+    for (let i = 0; i < 1600; i++) {
+      const v = 24 + Math.floor(Math.random() * 20);
       ctx.fillStyle = "rgb(" + v + "," + (v + 2) + "," + (v + 5) + ")";
       ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
     }
 
-    // Zebra crosswalks on all 4 edges of the intersection tile
-    ctx.fillStyle = "rgba(240, 244, 250, 0.85)";
+    // Crisp zebra crosswalks on all 4 edges of the intersection tile
+    ctx.fillStyle = "rgba(250, 252, 255, 0.94)";
     for (let k = 28; k <= 216; k += 22) {
-      ctx.fillRect(k, 8, 12, 26);
-      ctx.fillRect(k, 222, 12, 26);
-      ctx.fillRect(8, k, 26, 12);
-      ctx.fillRect(222, k, 26, 12);
+      ctx.fillRect(k, 8, 12, 28);
+      ctx.fillRect(k, 220, 12, 28);
+      ctx.fillRect(8, k, 28, 12);
+      ctx.fillRect(220, k, 28, 12);
     }
 
     const tex = new THREE.CanvasTexture(c);
-    tex.anisotropy = 4;
+    tex.anisotropy = 8;
     return tex;
   }
 
   function createSidewalkTexture() {
     const c = makeCanvas(128, 128);
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#8d9299";
+    ctx.fillStyle = "#a5abb4";
     ctx.fillRect(0, 0, 128, 128);
-    for (let i = 0; i < 900; i++) {
-      const v = 128 + Math.floor(Math.random() * 24);
+    for (let i = 0; i < 800; i++) {
+      const v = 152 + Math.floor(Math.random() * 24);
       ctx.fillStyle = "rgb(" + v + "," + v + "," + (v + 3) + ")";
       ctx.fillRect(Math.random() * 128, Math.random() * 128, 2, 2);
     }
-    ctx.strokeStyle = "rgba(65, 70, 78, 0.35)";
+    ctx.strokeStyle = "rgba(52, 58, 68, 0.45)";
     ctx.lineWidth = 2;
     for (let p = 0; p <= 128; p += 32) {
       ctx.beginPath();
@@ -394,6 +472,7 @@
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(8, 8);
+    tex.anisotropy = 8;
     return tex;
   }
 
@@ -416,12 +495,12 @@
   function createWaterTexture() {
     const c = makeCanvas(256, 256);
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#1a74a3";
+    ctx.fillStyle = "#1988bf";
     ctx.fillRect(0, 0, 256, 256);
     for (let y = 0; y < 256; y += 8) {
       for (let x = 0; x < 256; x += 16) {
         const wave = Math.sin(x * 0.1 + y * 0.05) * 0.5 + 0.5;
-        ctx.fillStyle = wave > 0.5 ? "rgba(130, 220, 255, 0.22)" : "rgba(10, 48, 82, 0.2)";
+        ctx.fillStyle = wave > 0.5 ? "rgba(170, 240, 255, 0.34)" : "rgba(8, 52, 92, 0.26)";
         ctx.fillRect(x, y, 14, 4);
       }
     }
@@ -429,6 +508,7 @@
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(14, 14);
+    tex.anisotropy = 8;
     return tex;
   }
 
@@ -445,28 +525,30 @@
 
     const padX = 256 / cols;
     const padY = 512 / rows;
-    const winW = padX * 0.62;
-    const winH = padY * 0.58;
+    const winW = padX * 0.64;
+    const winH = padY * 0.60;
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        const wx = c * padX + padX * 0.19;
-        const wy = r * padY + padY * 0.21;
-        dctx.fillStyle = "#16212e";
+        const wx = c * padX + padX * 0.18;
+        const wy = r * padY + padY * 0.20;
+        dctx.fillStyle = "#121f2e";
         dctx.fillRect(wx, wy, winW, winH);
+        dctx.fillStyle = "rgba(130, 195, 245, 0.18)";
+        dctx.fillRect(wx + 1, wy + 1, Math.max(2, winW - 2), Math.max(2, winH * 0.4));
 
         // ~62% of office/apartment windows lit at night
         const lit = rand() < 0.62;
         if (lit) {
           const warm = rand() < 0.48;
-          ectx.fillStyle = warm ? "#ffd88a" : glowTint;
+          ectx.fillStyle = warm ? "#ffe18f" : glowTint;
           ectx.fillRect(wx + 1, wy + 1, Math.max(2, winW - 2), Math.max(2, winH - 2));
         }
       }
     }
 
     // Horizontal structural mullions
-    dctx.fillStyle = "rgba(0,0,0,0.28)";
+    dctx.fillStyle = "rgba(0,0,0,0.38)";
     for (let r = 0; r < rows; r++) {
       dctx.fillRect(0, r * padY, 256, 2);
     }
@@ -474,9 +556,11 @@
     const map = new THREE.CanvasTexture(dc);
     map.wrapS = THREE.RepeatWrapping;
     map.wrapT = THREE.RepeatWrapping;
+    map.anisotropy = 8;
     const emissiveMap = new THREE.CanvasTexture(ec);
     emissiveMap.wrapS = THREE.RepeatWrapping;
     emissiveMap.wrapT = THREE.RepeatWrapping;
+    emissiveMap.anisotropy = 8;
 
     return { map: map, emissiveMap: emissiveMap };
   }
@@ -665,7 +749,7 @@
     _dirLight.shadow.bias = -0.0007;
     scene.add(_dirLight);
 
-    scene.fog = new THREE.FogExp2(0x9bd2ff, 0.00145);
+    scene.fog = new THREE.FogExp2(0x88ccff, 0.00045);
   }
 
   function updateAtmosphere(timeOfDay01, scene) {
@@ -717,27 +801,27 @@
     _stars.material.opacity = clamp((0.1 - sunY) * 3.5, 0, 0.9);
     _stars.rotation.y = t * Math.PI * 0.4;
 
-    // Directional light follows sun by day, moon by night
+    // Directional light follows sun by day, moon by night (strong crisp contrast)
     if (sunY >= -0.05) {
-      _dirLight.position.set(sunX * 260, Math.max(35, sunY * 260), sunZ * 260);
-      _cSun.setHex(0xfff5e0).lerp(_cDuskHorizon, duskWindow * 0.65);
+      _dirLight.position.set(sunX * 260, Math.max(40, sunY * 260), sunZ * 260);
+      _cSun.setHex(0xfff6e5).lerp(_cDuskHorizon, duskWindow * 0.6);
       _dirLight.color.copy(_cSun);
-      _dirLight.intensity = 0.35 + dayFactor * 0.95;
+      _dirLight.intensity = 0.42 + dayFactor * 1.12;
     } else {
-      _dirLight.position.set(-sunX * 240, Math.max(50, -sunY * 240), -sunZ * 240);
-      _dirLight.color.setHex(0x7aa4e8);
-      _dirLight.intensity = 0.34;
+      _dirLight.position.set(-sunX * 240, Math.max(55, -sunY * 240), -sunZ * 240);
+      _dirLight.color.setHex(0x88b2f2);
+      _dirLight.intensity = 0.4;
     }
 
-    _hemiLight.color.copy(_cZenith).lerp(_cHorizon, 0.5);
-    _hemiLight.groundColor.setHex(0x28303b).lerp(new THREE.Color(0x555b61), dayFactor);
-    _hemiLight.intensity = 0.32 + dayFactor * 0.48;
-    _ambientLight.intensity = 0.22 + dayFactor * 0.22;
+    _hemiLight.color.copy(_cZenith).lerp(_cHorizon, 0.45);
+    _hemiLight.groundColor.setHex(0x28303b).lerp(new THREE.Color(0x636b73), dayFactor);
+    _hemiLight.intensity = 0.36 + dayFactor * 0.54;
+    _ambientLight.intensity = 0.18 + dayFactor * 0.18;
 
     if (targetScene && targetScene.fog) {
       _cFog.copy(_cHorizon);
       targetScene.fog.color.copy(_cFog);
-      targetScene.fog.density = 0.00125 + (1 - dayFactor) * 0.00065;
+      targetScene.fog.density = 0.00045 + (1 - dayFactor) * 0.00025;
     }
 
     // Cloud tint
@@ -848,36 +932,19 @@
   }
 
   function buildOceanAndLakes() {
-    // West ocean waterfront (west of x = -242, south of z = -45)
+    // West ocean waterfront (west of x = -242, south of z = -45) - wide-open navigable sea
     addWaterBody(-292, 148, 96, 388, true);
-    // Split West ocean colliders around E-W causeways & West Pier (-316..-242, -14..14)
-    addCollider(-340, -244, -37, -14, true);
-    addCollider(-340, -316, -14, 14, true);
-    addCollider(-340, -244, 14, 37, true);
-    addCollider(-340, -244, 53, 127, true);
-    addCollider(-340, -244, 143, 217, true);
-    addCollider(-340, -244, 233, 340, true);
-    // West causeway end-caps beyond x = -328
-    addCollider(-340, -328, -53, -37, true);
-    addCollider(-340, -328, 37, 53, true);
-    addCollider(-340, -328, 127, 143, true);
-    addCollider(-340, -328, 217, 233, true);
+    // Split West ocean colliders only around West Pier (-316..-242, -4..4)
+    addCollider(-340, -244, -45, -4, true);
+    addCollider(-340, -316, -4, 4, true);
+    addCollider(-340, -244, 4, 340, true);
 
-    // South ocean waterfront (south of z = 242, west of x = 115)
+    // South ocean waterfront (south of z = 242, west of x = 115) - wide-open navigable sea
     addWaterBody(-65, 292, 360, 96, true);
-    // Split South ocean colliders around N-S causeways & South Pier (-104..-76, 242..316)
-    addCollider(-244, -233, 244, 340, true);
-    addCollider(-217, -143, 244, 340, true);
-    addCollider(-127, -104, 244, 340, true);
-    addCollider(-104, -76, 316, 340, true);
-    addCollider(-76, -53, 244, 340, true);
-    addCollider(-37, 37, 244, 340, true);
-    addCollider(53, 115, 244, 340, true);
-    // South causeway end-caps beyond z = 328
-    addCollider(-233, -217, 328, 340, true);
-    addCollider(-143, -127, 328, 340, true);
-    addCollider(-53, -37, 328, 340, true);
-    addCollider(37, 53, 328, 340, true);
+    // Split South ocean colliders only around South Pier (-94..-86, 242..316)
+    addCollider(-244, -94, 244, 340, true);
+    addCollider(-94, -86, 316, 340, true);
+    addCollider(-86, 115, 244, 340, true);
 
     // Harbor dock basin inside block (-180, 180)
     addWaterBody(-180, 180, 46, 46, false);
@@ -888,8 +955,8 @@
     addCollider(-23, -3, -170, -161, true);
     addCollider(3, 23, -170, -161, true);
 
-    // Concrete seawall curbs around harbor basin & waterfront edge
-    const wallMat = new THREE.MeshLambertMaterial({ color: 0x777e87 });
+    // Concrete seawall curbs with openings at coastal boat-launch ramps and wooden piers
+    const wallMat = new THREE.MeshLambertMaterial({ color: 0x868e98 });
     const addSeawall = (x, z, w, d) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.9, d), wallMat);
       m.position.set(x, 0.1, z);
@@ -897,8 +964,20 @@
       m.castShadow = true;
       _worldGroup.add(m);
     };
-    addSeawall(-242, 148, 3, 388);
-    addSeawall(-65, 242, 360, 3);
+    // West seawall segments leaving openings at West Pier (z in [-10, 10]) and roads/ramps (z = 45, 135, 225)
+    addSeawall(-242, -23.5, 3, 27);
+    addSeawall(-242, 23.5, 3, 27);
+    addSeawall(-242, 90, 3, 74);
+    addSeawall(-242, 180, 3, 74);
+    addSeawall(-242, 238, 3, 10);
+
+    // South seawall segments leaving openings at South Pier (x in [-100, -80]) and roads/ramps (x = -225, -135, -45, 45)
+    addSeawall(-180, 242, 74, 3);
+    addSeawall(-113.5, 242, 27, 3);
+    addSeawall(-66.5, 242, 27, 3);
+    addSeawall(0, 242, 74, 3);
+    addSeawall(84, 242, 62, 3);
+
     // Basin rim
     addSeawall(-180, 156, 50, 2.5);
     addSeawall(-180, 204, 50, 2.5);
@@ -912,34 +991,37 @@
     const roadMat = new THREE.MeshLambertMaterial({ map: roadTex });
     const interMat = new THREE.MeshLambertMaterial({ map: interTex });
 
-    const roadLen = ROAD_MAX - ROAD_MIN + 16; // -328 to 328
-    const roadCenter = (ROAD_MIN + ROAD_MAX) / 2;
-
-    // 6 North-South roads
+    // 6 North-South roads (western/central roads stop cleanly at South sea edge z = 242)
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rx = ROAD_COORDS[i];
-      const geo = new THREE.PlaneGeometry(ROAD_WIDTH, roadLen);
+      const rng = getRoadRangeNS(rx);
+      const len = rng.max - rng.min;
+      const cz = (rng.min + rng.max) / 2;
+      const geo = new THREE.PlaneGeometry(ROAD_WIDTH, len);
       geo.rotateX(-Math.PI / 2);
       const mesh = new THREE.Mesh(geo, roadMat);
-      mesh.position.set(rx, 0.01, roadCenter);
+      mesh.position.set(rx, 0.01, cz);
       mesh.receiveShadow = true;
       _worldGroup.add(mesh);
 
-      _minimapRoads.push({ x: rx, z: roadCenter, w: ROAD_WIDTH, d: roadLen });
+      _minimapRoads.push({ x: rx, z: cz, w: ROAD_WIDTH, d: len });
     }
 
-    // 6 East-West roads
+    // 6 East-West roads (central/southern roads stop cleanly at West sea edge x = -242)
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rz = ROAD_COORDS[i];
-      const geo = new THREE.PlaneGeometry(ROAD_WIDTH, roadLen);
+      const rng = getRoadRangeEW(rz);
+      const len = rng.max - rng.min;
+      const cx = (rng.min + rng.max) / 2;
+      const geo = new THREE.PlaneGeometry(ROAD_WIDTH, len);
       geo.rotateX(-Math.PI / 2);
       geo.rotateY(Math.PI / 2);
       const mesh = new THREE.Mesh(geo, roadMat);
-      mesh.position.set(roadCenter, 0.015, rz);
+      mesh.position.set(cx, 0.015, rz);
       mesh.receiveShadow = true;
       _worldGroup.add(mesh);
 
-      _minimapRoads.push({ x: roadCenter, z: rz, w: roadLen, d: ROAD_WIDTH });
+      _minimapRoads.push({ x: cx, z: rz, w: len, d: ROAD_WIDTH });
     }
 
     // 36 Intersections with crosswalks
@@ -954,52 +1036,50 @@
       }
     }
 
-    // Harbor concrete causeway decks & pilings where roads cross ocean
-    const bridgeDeckMat = new THREE.MeshLambertMaterial({ color: 0x6c727a });
-    const pilingMat = new THREE.MeshLambertMaterial({ color: 0x4b5159 });
-    const addCauseway = (cx, cz, w, d) => {
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.55, d), bridgeDeckMat);
-      deck.position.set(cx, -0.26, cz);
-      deck.receiveShadow = true;
-      _worldGroup.add(deck);
-
-      // Guardrails
-      const railH = 0.65;
-      if (w > d) {
-        const r1 = new THREE.Mesh(new THREE.BoxGeometry(w, railH, 0.45), bridgeDeckMat);
-        r1.position.set(cx, 0.32, cz - d / 2 + 0.25);
-        const r2 = r1.clone();
-        r2.position.z = cz + d / 2 - 0.25;
-        _worldGroup.add(r1, r2);
+    // Concrete boat-launch ramps sloping into the ocean at the end of coastal Harbor Docks roads
+    const rampDeckMat = new THREE.MeshLambertMaterial({ color: 0x7b838d });
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf7b824 });
+    const addBoatRamp = (cx, cz, w, d, axis) => {
+      const len = axis === "x" ? w : d;
+      const rampGeo = new THREE.BoxGeometry(w, 0.45, d);
+      const mesh = new THREE.Mesh(rampGeo, rampDeckMat);
+      const slope = Math.atan2(0.68, len);
+      if (axis === "x") {
+        mesh.rotation.z = slope; // slopes down toward -X
       } else {
-        const r1 = new THREE.Mesh(new THREE.BoxGeometry(0.45, railH, d), bridgeDeckMat);
-        r1.position.set(cx - w / 2 + 0.25, 0.32, cz);
-        const r2 = r1.clone();
-        r2.position.x = cx + w / 2 - 0.25;
-        _worldGroup.add(r1, r2);
+        mesh.rotation.x = slope; // slopes down toward +Z
       }
+      mesh.position.set(cx, -0.34, cz);
+      mesh.receiveShadow = true;
+      _worldGroup.add(mesh);
 
-      // Support pilings
-      const pGeo = new THREE.CylinderGeometry(0.7, 0.7, 3, 8);
-      for (let t = -0.35; t <= 0.36; t += 0.35) {
-        const p = new THREE.Mesh(pGeo, pilingMat);
-        p.position.set(cx + (w > d ? t * w : 0), -1.6, cz + (d >= w ? t * d : 0));
-        _worldGroup.add(p);
-      }
+      // Yellow guide curbs along ramp sides
+      const curbGeo = new THREE.BoxGeometry(axis === "x" ? len : 0.35, 0.25, axis === "x" ? 0.35 : len);
+      [-1, 1].forEach((side) => {
+        const curb = new THREE.Mesh(curbGeo, stripeMat);
+        if (axis === "x") {
+          curb.rotation.z = slope;
+          curb.position.set(cx, -0.05, cz + side * (d / 2 - 0.3));
+        } else {
+          curb.rotation.x = slope;
+          curb.position.set(cx + side * (w / 2 - 0.3), -0.05, cz);
+        }
+        _worldGroup.add(curb);
+      });
+
+      _boatRamps.push({
+        minX: cx - w / 2,
+        maxX: cx + w / 2,
+        minZ: cz - d / 2,
+        maxZ: cz + d / 2,
+        axis: axis,
+      });
     };
 
-    // West causeway road extensions (x in [-328, -242])
-    for (let i = 0; i < ROAD_COORDS.length; i++) {
-      if (ROAD_COORDS[i] >= -45) {
-        addCauseway(-285, ROAD_COORDS[i], 86, ROAD_WIDTH + 1);
-      }
-    }
-    // South causeway road extensions (z in [242, 328])
-    for (let i = 0; i < ROAD_COORDS.length; i++) {
-      if (ROAD_COORDS[i] <= 45) {
-        addCauseway(ROAD_COORDS[i], 285, ROAD_WIDTH + 1, 86);
-      }
-    }
+    // West shore boat-launch ramps at z = 45, 135, 225
+    [45, 135, 225].forEach((rz) => addBoatRamp(-247, rz, 12, ROAD_WIDTH - 1, "x"));
+    // South shore boat-launch ramps at x = -225, -135, -45
+    [-225, -135, -45].forEach((rx) => addBoatRamp(rx, 247, ROAD_WIDTH - 1, 12, "z"));
 
     // Build raised sidewalk block pads (74x74) for all 25 interior blocks
     const swTex = createSidewalkTexture();
@@ -1376,15 +1456,19 @@
       _minimapRoads.push({ x: cx, z: cz, w: w, d: d });
     };
 
-    // West Ocean Pier (x in [-316, -242], z in [-14, 14])
-    buildPier(-279, 0, 74, 28);
-    addContainerStack(-298, -8, 0, 1, 0.28);
-    addContainerStack(-284, 8, 0, 2, 0.28);
+    // West Ocean Pier (x in [-316, -242], z in [-4, 4])
+    buildPier(-279, 0, 74, 8);
 
-    // South Ocean Pier (x in [-104, -76], z in [242, 316])
-    buildPier(-90, 279, 28, 74);
-    addContainerStack(-97, 294, Math.PI / 2, 1, 0.28);
-    addContainerStack(-83, 276, Math.PI / 2, 2, 0.28);
+    // South Ocean Pier (x in [-94, -86], z in [242, 316])
+    buildPier(-90, 279, 8, 74);
+
+    // Boat spawns moored right alongside wooden piers (~2.8m from pier edge, <=6.8m from pier center)
+    _boatSpawns.push(
+      { x: -270, y: 0, z: -6.8, yaw: -Math.PI / 2 },
+      { x: -270, y: 0, z: 6.8, yaw: -Math.PI / 2 },
+      { x: -83.2, y: 0, z: 274, yaw: Math.PI },
+      { x: -96.8, y: 0, z: 274, yaw: Math.PI }
+    );
 
     // Moored Cargo Ship in West Ocean (-295, 92)
     const ship = new THREE.Group();
@@ -1613,6 +1697,41 @@
     addRamp(180, 195, 10, 16, 3.4, -1, 0, SIDEWALK_HEIGHT);
   }
 
+  function buildGroundHelipads() {
+    const padTex = createHelipadTexture();
+    const padMat = new THREE.MeshLambertMaterial({ map: padTex });
+    const rimMat = new THREE.MeshBasicMaterial({ color: 0xf5b82e });
+
+    const pads = [
+      { x: 0, y: 0.2, z: -20, name: "Downtown Plaza" },
+      { x: -160, y: 0.2, z: -18, name: "Harbor Docks" },
+      { x: -90, y: 0.2, z: -90, name: "Redwood Park" },
+    ];
+
+    for (let i = 0; i < pads.length; i++) {
+      const p = pads[i];
+      const base = new THREE.Mesh(new THREE.BoxGeometry(12, 0.04, 12), padMat);
+      base.position.set(p.x, SIDEWALK_HEIGHT + 0.02, p.z);
+      base.receiveShadow = true;
+      _worldGroup.add(base);
+
+      // Corner hazard markers so helipads stand out clearly from ground and air
+      const cornerGeo = new THREE.BoxGeometry(1.4, 0.06, 1.4);
+      [
+        [-5.3, -5.3],
+        [5.3, -5.3],
+        [-5.3, 5.3],
+        [5.3, 5.3],
+      ].forEach(([ox, oz]) => {
+        const m = new THREE.Mesh(cornerGeo, rimMat);
+        m.position.set(p.x + ox, SIDEWALK_HEIGHT + 0.03, p.z + oz);
+        _worldGroup.add(m);
+      });
+
+      _helipads.push({ x: p.x, y: p.y, z: p.z, name: p.name });
+    }
+  }
+
   // ---------- Trees, Palms, Streetlights, Traffic Poles ----------
 
   function buildFoliage() {
@@ -1675,9 +1794,10 @@
       for (let k = 0; k < 11; k++) {
         const tx = bx + randRange(-29, 29);
         const tz = bz + randRange(-29, 29);
-        // Keep clear of cabin (-180,-180) and park ramp (-90,-175)
+        // Keep clear of cabin (-180,-180), park ramp (-90,-175), and Redwood Helipad (-90,-90)
         if (Math.abs(tx + 180) < 12 && Math.abs(tz + 180) < 10) continue;
         if (Math.abs(tx + 90) < 14 && Math.abs(tz + 175) < 10) continue;
+        if (Math.abs(tx + 90) < 12 && Math.abs(tz + 90) < 12) continue;
         pineCoords.push([tx, tz]);
       }
     });
@@ -1900,6 +2020,9 @@
     _waterZones = [];
     _piers = [];
     _ramps = [];
+    _boatRamps = [];
+    _helipads = [];
+    _boatSpawns = [];
     _minimapBuildings = [];
     _minimapRoads = [];
     _minimapWater = [];
@@ -1921,6 +2044,7 @@
     buildPalmSuburbs();
     buildRedwoodPark();
     buildStuntRamps();
+    buildGroundHelipads();
     buildFoliage();
     buildStreetLightsAndTrafficPoles();
 
@@ -1967,12 +2091,14 @@
     const lanes = [];
     for (let i = 0; i < ROAD_COORDS.length; i++) {
       const rc = ROAD_COORDS[i];
-      // East-West avenue (vehicles travel along X)
-      lanes.push({ axis: "x", coord: rc + LANE_OFFSET, dir: 1, min: ROAD_MIN, max: ROAD_MAX });
-      lanes.push({ axis: "x", coord: rc - LANE_OFFSET, dir: -1, min: ROAD_MIN, max: ROAD_MAX });
-      // North-South avenue (vehicles travel along Z)
-      lanes.push({ axis: "z", coord: rc - LANE_OFFSET, dir: 1, min: ROAD_MIN, max: ROAD_MAX });
-      lanes.push({ axis: "z", coord: rc + LANE_OFFSET, dir: -1, min: ROAD_MIN, max: ROAD_MAX });
+      // East-West avenue (vehicles travel along X; stop before West ocean if rc >= -45)
+      const ewMin = rc >= -45 ? -234 : ROAD_MIN;
+      lanes.push({ axis: "x", coord: rc + LANE_OFFSET, dir: 1, min: ewMin, max: ROAD_MAX });
+      lanes.push({ axis: "x", coord: rc - LANE_OFFSET, dir: -1, min: ewMin, max: ROAD_MAX });
+      // North-South avenue (vehicles travel along Z; stop before South ocean if rc <= 45)
+      const nsMax = rc <= 45 ? 234 : ROAD_MAX;
+      lanes.push({ axis: "z", coord: rc - LANE_OFFSET, dir: 1, min: ROAD_MIN, max: nsMax });
+      lanes.push({ axis: "z", coord: rc + LANE_OFFSET, dir: -1, min: ROAD_MIN, max: nsMax });
     }
 
     const intersections = [];
@@ -1998,6 +2124,14 @@
     };
   }
 
+  function getHelipads() {
+    return _helipads.map((h) => ({ x: h.x, y: h.y, z: h.z, name: h.name }));
+  }
+
+  function getBoatSpawns() {
+    return _boatSpawns.map((b) => ({ x: b.x, y: b.y, z: b.z, yaw: b.yaw }));
+  }
+
   window.GTAWorld = {
     init: init,
     update: update,
@@ -2007,5 +2141,8 @@
     getDistrict: getDistrict,
     getRoadNetwork: getRoadNetwork,
     getMinimapData: getMinimapData,
+    isPointInWater: isPointInWater,
+    getHelipads: getHelipads,
+    getBoatSpawns: getBoatSpawns,
   };
 })();

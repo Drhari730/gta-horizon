@@ -4,6 +4,7 @@
   let toastTimer = null;
   let lastHealth = 100;
   let damageFlashTimer = null;
+  let reticleHitTimer = null;
 
   function $(id) {
     return document.getElementById(id);
@@ -77,13 +78,24 @@
 
     const weaponEl = $("hud-weapon");
     const weaponTextEl = $("hud-weapon-text");
+    const weaponNorm = String(stats.weapon || "fist").toLowerCase();
     const weaponLabel = stats.inVehicle
       ? "VEHICLE"
-      : String(stats.weapon || "FIST").toUpperCase();
+      : weaponNorm.toUpperCase();
     if (weaponTextEl) {
       weaponTextEl.textContent = weaponLabel;
     } else if (weaponEl) {
       weaponEl.textContent = weaponLabel;
+    }
+
+    const hotbarEl = $("hud-weapon-hotbar");
+    if (hotbarEl) {
+      hotbarEl.classList.toggle("in-vehicle", Boolean(stats.inVehicle));
+      const slots = hotbarEl.querySelectorAll(".weapon-slot");
+      slots.forEach((slotEl) => {
+        const key = slotEl.getAttribute("data-weapon");
+        slotEl.classList.toggle("active", !stats.inVehicle && key === weaponNorm);
+      });
     }
 
     const districtEl = $("hud-district");
@@ -270,15 +282,32 @@
 
         ctx.save();
         ctx.translate(mx, my);
-        ctx.rotate(-(v.yaw || 0));
-        if (v.isPolice) {
-          ctx.fillStyle = Math.sin(nowSec * 2 + i) > 0 ? "#ef4444" : "#3b82f6";
-        } else if (v.occupied) {
-          ctx.fillStyle = "#22d3ee";
+        ctx.rotate(Math.PI - (v.yaw || 0));
+        if (v.isHelicopter) {
+          ctx.fillStyle = v.occupied ? "#22d3ee" : "#facc15";
+          ctx.fillRect(-5, -1, 10, 2);
+          ctx.fillRect(-1, -5, 2, 10);
+          ctx.beginPath();
+          ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (v.isBoat) {
+          ctx.fillStyle = v.occupied ? "#22d3ee" : "#38bdf8";
+          ctx.beginPath();
+          ctx.moveTo(0, -5);
+          ctx.lineTo(3, 3.5);
+          ctx.lineTo(-3, 3.5);
+          ctx.closePath();
+          ctx.fill();
         } else {
-          ctx.fillStyle = "#94a3b8";
+          if (v.isPolice) {
+            ctx.fillStyle = Math.sin(nowSec * 2 + i) > 0 ? "#ef4444" : "#3b82f6";
+          } else if (v.occupied) {
+            ctx.fillStyle = "#22d3ee";
+          } else {
+            ctx.fillStyle = "#94a3b8";
+          }
+          ctx.fillRect(-2.5, -4, 5, 8);
         }
-        ctx.fillRect(-2.5, -4, 5, 8);
         ctx.restore();
       }
     }
@@ -348,6 +377,26 @@
     ctx.stroke();
   }
 
+  function setReticle(opts) {
+    const reticle = $("aim-reticle");
+    if (!reticle) return;
+    const cfg = opts || {};
+    const visible = Boolean(cfg.visible);
+    reticle.classList.toggle("hidden", !visible);
+    if (!visible) {
+      reticle.classList.remove("locked", "hit");
+      return;
+    }
+    reticle.classList.toggle("locked", Boolean(cfg.locked));
+    if (cfg.hit) {
+      reticle.classList.add("hit");
+      if (reticleHitTimer) window.clearTimeout(reticleHitTimer);
+      reticleHitTimer = window.setTimeout(() => {
+        reticle.classList.remove("hit");
+      }, 140);
+    }
+  }
+
   // Wire menu audio buttons safely if clicked before or during gameplay
   document.addEventListener("DOMContentLoaded", () => {
     const muteBtn = $("btn-menu-mute");
@@ -378,6 +427,7 @@
     setPrompt,
     setMission,
     showToast,
-    drawMinimap
+    drawMinimap,
+    setReticle
   };
 })();

@@ -349,6 +349,162 @@ body {
   box-shadow: 0 0 7px var(--accent-neon);
 }
 
+/* 4-Weapon Hotbar */
+.weapon-hotbar {
+  display: flex;
+  gap: 5px;
+  justify-content: flex-end;
+  transition: opacity 0.2s ease;
+}
+
+.weapon-hotbar.in-vehicle {
+  opacity: 0.42;
+}
+
+.weapon-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--bg-glass);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.weapon-slot kbd {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 10px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.weapon-slot.active {
+  background: rgba(34, 211, 238, 0.2);
+  border-color: var(--accent-neon);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.35);
+  transform: translateY(-1px);
+}
+
+.weapon-slot.active kbd {
+  color: var(--accent-gold);
+}
+
+/* Center Aim Crosshair */
+#aim-reticle {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 12;
+  opacity: 0.86;
+  transition: opacity 0.12s ease, transform 0.1s ease;
+}
+
+#aim-reticle.hidden {
+  display: none !important;
+  opacity: 0 !important;
+  transform: translate(-50%, -50%) scale(0.85) !important;
+}
+
+#aim-reticle .reticle-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+#aim-reticle .reticle-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(34, 211, 238, 0.85);
+}
+
+#aim-reticle .reticle-tick {
+  position: absolute;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 1px;
+  transition: background-color 0.12s ease;
+}
+
+#aim-reticle .tick-top {
+  top: 0;
+  left: 50%;
+  width: 2px;
+  height: 6px;
+  margin-left: -1px;
+}
+
+#aim-reticle .tick-bottom {
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  height: 6px;
+  margin-left: -1px;
+}
+
+#aim-reticle .tick-left {
+  left: 0;
+  top: 50%;
+  width: 6px;
+  height: 2px;
+  margin-top: -1px;
+}
+
+#aim-reticle .tick-right {
+  right: 0;
+  top: 50%;
+  width: 6px;
+  height: 2px;
+  margin-top: -1px;
+}
+
+#aim-reticle.locked {
+  transform: translate(-50%, -50%) scale(0.92);
+  opacity: 1;
+}
+
+#aim-reticle.locked .reticle-ring {
+  border-color: rgba(249, 115, 22, 0.95);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.7);
+}
+
+#aim-reticle.locked .reticle-dot,
+#aim-reticle.locked .reticle-tick {
+  background: #fb7185;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.95);
+}
+
+#aim-reticle.hit {
+  transform: translate(-50%, -50%) scale(1.26);
+}
+
+#aim-reticle.hit .reticle-ring {
+  border-color: var(--accent-gold);
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.9);
+}
+
+#aim-reticle.hit .reticle-dot,
+#aim-reticle.hit .reticle-tick {
+  background: var(--accent-gold);
+}
+
 /* Bottom-Left Minimap */
 #minimap-wrap {
   position: absolute;

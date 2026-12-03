@@ -2,19 +2,24 @@
     'use strict';
 
     /**
-     * window.GTACharacters
+     * window.GTACharacters (v2)
      *
      * Owns:
-     *  - Articulated 3D player humanoid + on-foot controller (WASD, Sprint, Jump, Fist/Blaster)
+     *  - Articulated 3D player humanoid + on-foot controller (WASD, Sprint, Jump)
+     *  - 4 Weapon Modes: 'fist', 'stick', 'blaster', 'bomb'
+     *  - 3D camera-ray aiming + aim-assist + getAimLock() for HUD reticle
      *  - ~30 wandering/fleeing pedestrians with knockback, cash drops, and respawns
      *  - Foot police officers spawning at wantedLevel >= 1 (chasing & firing pulse bolts)
-     *  - Glowing pulse projectiles & world/dropped Cash, Health, and Armor pickups
+     *  - Glowing pulse projectiles, throwable bouncing bombs + explosions, & pickups
      *
-     * Expected playerState shape:
-     *  { x, y, z, yaw, speed, health, armor, cash, wanted, weapon: 'fist'|'blaster', inVehicle }
-     *
-     * Expected input shape (booleans or numeric -1..1, plus optional input.keys fallback):
-     *  { forward, backward, left, right, sprint, jump, attack, switchWeapon }
+     * API:
+     *  - init(scene)
+     *  - update(dt, playerState, input, camYaw, wantedLevel, vehicles)
+     *  - triggerAttack(playerState, camYaw, aimDir)
+     *  - getAimLock(playerState, camYaw, aimDir) -> { hasTarget, dist, isEnemy }
+     *  - getPeds() -> Array<{ x, z, alive, isCop }>
+     *  - getProjectiles() -> active bolts & bombs
+     *  - setPlayerVisible(visible, x, y, z, yaw)
      */
 
     const WORLD_LIMIT = 334;
@@ -22,9 +27,11 @@
     const MAX_COPS = 8;
     const PLAYER_RADIUS = 0.52;
     const GRAVITY = -25;
+    const BOMB_GRAVITY = -22;
     const JUMP_SPEED = 9.0;
     const WALK_SPEED = 7.4;
     const SPRINT_SPEED = 12.8;
+    const WEAPON_ORDER = ['fist', 'stick', 'blaster', 'bomb'];
 
     let sceneRef = null;
     let shared = null;
@@ -34,7 +41,10 @@
     let playerVy = 0;
     let playerGrounded = true;
     let playerPunchTimer = 0;
+    let playerPunchDuration = 0.24;
     let playerPunchLeft = false;
+    let activeMeleeWeapon = 'fist';
+    let playerThrowTimer = 0;
     let playerAimTimer = 0;
     let playerAttackCooldown = 0;
     let prevAttackPressed = false;
@@ -46,9 +56,12 @@
     const peds = [];
     const cops = [];
     const projectiles = [];
+    const bombs = [];
+    const explosions = [];
     const pickups = [];
     const sparks = [];
 
+    let lastVehiclesRef = [];
     let nextProjId = 1;
     let copSpawnTimer = 0;
     let pendingHeatAdded = 0;
@@ -71,13 +84,34 @@
         return 0;
     }
 
-    function worldResolveCollision(x, z, radius) {
+    function worldResolveCollision(x, z, radius, options) {
         const clampedX = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, x));
         const clampedZ = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, z));
         if (window.GTAWorld && typeof window.GTAWorld.resolveCollision === 'function') {
-            return window.GTAWorld.resolveCollision(clampedX, clampedZ, radius);
+            return window.GTAWorld.resolveCollision(clampedX, clampedZ, radius, options);
         }
         return { x: clampedX, z: clampedZ, hit: false };
+    }
+
+    function worldIsWater(x, z) {
+        if (window.GTAWorld && typeof window.GTAWorld.isPointInWater === 'function') {
+            return Boolean(window.GTAWorld.isPointInWater(x, z));
+        }
+        return false;
+    }
+
+    function getVehiclesList(vehiclesArg) {
+        if (Array.isArray(vehiclesArg)) {
+            lastVehiclesRef = vehiclesArg;
+            return vehiclesArg;
+        }
+        if (lastVehiclesRef && lastVehiclesRef.length > 0) {
+            return lastVehiclesRef;
+        }
+        if (window.GTAVehicles && typeof window.GTAVehicles.getVehicles === 'function') {
+            return window.GTAVehicles.getVehicles() || [];
+        }
+        return [];
     }
 
     function clampAngle(a) {
@@ -122,15 +156,27 @@
             legGeo: new THREE.BoxGeometry(0.155, 0.68, 0.165),
             shoeGeo: new THREE.BoxGeometry(0.165, 0.11, 0.24),
 
-            // Blaster attached to rightArm (-Y is barrel forward when arm raises -90deg on X)
+            // Blaster
             blasterBodyGeo: new THREE.BoxGeometry(0.08, 0.30, 0.14),
             blasterCoreGeo: new THREE.BoxGeometry(0.09, 0.16, 0.06),
             blasterGripGeo: new THREE.BoxGeometry(0.07, 0.11, 0.12),
 
-            // Projectiles
-            boltCoreGeo: new THREE.CylinderGeometry(0.055, 0.055, 0.85, 8),
+            // Stick / Bat
+            stickShaftGeo: new THREE.CylinderGeometry(0.045, 0.026, 0.88, 10),
+            stickGripGeo: new THREE.CylinderGeometry(0.032, 0.030, 0.24, 10),
+            stickTipGeo: new THREE.CylinderGeometry(0.048, 0.046, 0.10, 10),
+
+            // Bomb
+            bombSphereGeo: new THREE.SphereGeometry(0.17, 12, 10),
+            bombRingGeo: new THREE.TorusGeometry(0.175, 0.028, 8, 18),
+            bombBeaconGeo: new THREE.SphereGeometry(0.06, 8, 8),
+            fireballGeo: new THREE.SphereGeometry(1.0, 16, 12),
+            shockwaveGeo: new THREE.TorusGeometry(1.0, 0.12, 8, 28),
+
+            // Projectiles & Sparks
+            boltCoreGeo: new THREE.CylinderGeometry(0.055, 0.055, 0.88, 8),
             boltGlowGeo: new THREE.SphereGeometry(0.18, 8, 8),
-            sparkGeo: new THREE.BoxGeometry(0.12, 0.12, 0.12),
+            sparkGeo: new THREE.BoxGeometry(0.13, 0.13, 0.13),
 
             // Pickups
             cashGeo: new THREE.BoxGeometry(0.56, 0.32, 0.30),
@@ -145,19 +191,25 @@
             // Materials
             shoeMat: new THREE.MeshStandardMaterial({ color: 0x1e2229, roughness: 0.85 }),
             darkPantsMat: new THREE.MeshStandardMaterial({ color: 0x263244, roughness: 0.8 }),
-            copBodyMat: new THREE.MeshStandardMaterial({ color: 0x172542, roughness: 0.65 }),
             copPantsMat: new THREE.MeshStandardMaterial({ color: 0x111a2e, roughness: 0.75 }),
             copCapMat: new THREE.MeshStandardMaterial({ color: 0x10192b, roughness: 0.6 }),
             goldMat: new THREE.MeshStandardMaterial({ color: 0xffcc33, metalness: 0.75, roughness: 0.25 }),
             visorMat: new THREE.MeshStandardMaterial({ color: 0x111118, metalness: 0.6, roughness: 0.2 }),
             gunMetalMat: new THREE.MeshStandardMaterial({ color: 0x2a313d, metalness: 0.7, roughness: 0.3 }),
+            woodBatMat: new THREE.MeshStandardMaterial({ color: 0xb47b44, roughness: 0.55 }),
+            batGripMat: new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9 }),
+            batTipMat: new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0x78350f, emissiveIntensity: 0.45 }),
+
+            bombShellMat: new THREE.MeshStandardMaterial({ color: 0x1f2937, metalness: 0.75, roughness: 0.3 }),
+            bombGlowMat: new THREE.MeshBasicMaterial({ color: 0xff4500 }),
+
             playerBlasterGlow: new THREE.MeshBasicMaterial({ color: 0x00f0ff }),
             copBlasterGlow: new THREE.MeshBasicMaterial({ color: 0xff3355 }),
 
             playerBoltMat: new THREE.MeshBasicMaterial({ color: 0x66ffff }),
-            playerBoltHaloMat: new THREE.MeshBasicMaterial({ color: 0x00d9ff, transparent: true, opacity: 0.45 }),
+            playerBoltHaloMat: new THREE.MeshBasicMaterial({ color: 0x00d9ff, transparent: true, opacity: 0.48 }),
             copBoltMat: new THREE.MeshBasicMaterial({ color: 0xff5577 }),
-            copBoltHaloMat: new THREE.MeshBasicMaterial({ color: 0xff1144, transparent: true, opacity: 0.45 }),
+            copBoltHaloMat: new THREE.MeshBasicMaterial({ color: 0xff1144, transparent: true, opacity: 0.48 }),
 
             cashMat: new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x0f5132, emissiveIntensity: 0.7, roughness: 0.4 }),
             cashBandMat: new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0x854d0e, emissiveIntensity: 0.4 }),
@@ -274,7 +326,7 @@
         rightHand.position.y = -0.53;
         rightArmPivot.add(rightHand);
 
-        // Optional Blaster attached to right hand (points along -Y when idle, +Z when arm.rotation.x = -PI/2)
+        // Blaster attached to right hand
         let blasterGroup = null;
         if (opts.hasBlaster) {
             blasterGroup = new THREE.Group();
@@ -296,6 +348,41 @@
             blasterGroup.add(grip);
 
             rightArmPivot.add(blasterGroup);
+        }
+
+        // Player-only Stick/Bat and Held Bomb meshes
+        let stickGroup = null;
+        let heldBombGroup = null;
+        if (opts.isPlayer) {
+            stickGroup = new THREE.Group();
+            stickGroup.position.set(0, -0.54, 0.04);
+
+            const shaft = new THREE.Mesh(s.stickShaftGeo, s.woodBatMat);
+            shaft.position.set(0, -0.38, 0.04);
+            shaft.castShadow = true;
+            stickGroup.add(shaft);
+
+            const batGrip = new THREE.Mesh(s.stickGripGeo, s.batGripMat);
+            batGrip.position.set(0, -0.06, 0.04);
+            stickGroup.add(batGrip);
+
+            const batTip = new THREE.Mesh(s.stickTipGeo, s.batTipMat);
+            batTip.position.set(0, -0.78, 0.04);
+            stickGroup.add(batTip);
+
+            stickGroup.visible = false;
+            rightArmPivot.add(stickGroup);
+
+            heldBombGroup = new THREE.Group();
+            heldBombGroup.position.set(0, -0.58, 0.12);
+            const bombSphere = new THREE.Mesh(s.bombSphereGeo, s.bombShellMat);
+            bombSphere.scale.set(0.82, 0.82, 0.82);
+            heldBombGroup.add(bombSphere);
+            const bombRing = new THREE.Mesh(s.bombRingGeo, s.bombGlowMat);
+            bombRing.scale.set(0.82, 0.82, 0.82);
+            heldBombGroup.add(bombRing);
+            heldBombGroup.visible = false;
+            rightArmPivot.add(heldBombGroup);
         }
 
         // Left & Right Legs (pivot at hip y=0.82)
@@ -334,6 +421,8 @@
             leftLegPivot,
             rightLegPivot,
             blasterGroup,
+            stickGroup,
+            heldBombGroup,
             walkPhase: Math.random() * Math.PI * 2
         };
     }
@@ -342,7 +431,10 @@
         const isGrounded = opts.grounded !== false;
         const aimActive = !!opts.aimActive;
         const punchTimer = opts.punchTimer || 0;
+        const punchDur = opts.punchDuration || 0.24;
         const punchLeft = !!opts.punchLeft;
+        const meleeMode = opts.meleeMode || 'fist';
+        const throwTimer = opts.throwTimer || 0;
         const alive = opts.alive !== false;
 
         if (!alive) {
@@ -387,14 +479,27 @@
             hm.rightArmPivot.rotation.x = -Math.PI / 2 + 0.06;
         }
 
-        if (punchTimer > 0) {
-            const punchAmt = Math.sin((punchTimer / 0.28) * Math.PI);
-            if (punchLeft) {
-                hm.leftArmPivot.rotation.x = -1.55 * punchAmt;
-                hm.torso.rotation.y = -0.35 * punchAmt;
+        if (throwTimer > 0) {
+            const t = 1 - Math.min(1, throwTimer / 0.32);
+            hm.rightArmPivot.rotation.x = -2.4 + t * 1.9;
+            hm.torso.rotation.y = (0.5 - t) * 0.45;
+        } else if (punchTimer > 0) {
+            const progress = 1 - Math.min(1, punchTimer / punchDur);
+            if (meleeMode === 'stick') {
+                // Wide sweeping bat swing
+                hm.rightArmPivot.rotation.x = -2.0 + progress * 1.65;
+                hm.rightArmPivot.rotation.z = -0.85 + progress * 1.75;
+                hm.torso.rotation.y = 0.55 - progress * 1.1;
             } else {
-                hm.rightArmPivot.rotation.x = -1.55 * punchAmt;
-                hm.torso.rotation.y = 0.35 * punchAmt;
+                // Snappy fist jab
+                const punchAmt = Math.sin(progress * Math.PI);
+                if (punchLeft) {
+                    hm.leftArmPivot.rotation.x = -1.62 * punchAmt;
+                    hm.torso.rotation.y = -0.36 * punchAmt;
+                } else {
+                    hm.rightArmPivot.rotation.x = -1.62 * punchAmt;
+                    hm.torso.rotation.y = 0.36 * punchAmt;
+                }
             }
         } else {
             hm.torso.rotation.y *= Math.max(0, 1 - dt * 12);
@@ -407,9 +512,10 @@
             ? window.GTAWorld.getRoadNetwork()
             : null;
 
-        for (let attempt = 0; attempt < 35; attempt++) {
+        for (let attempt = 0; attempt < 40; attempt++) {
             let x, z;
-            if (nearX != null && nearZ != null && attempt < 22) {
+            let preferredYaw = null;
+            if (nearX != null && nearZ != null && attempt < 24) {
                 const ang = Math.random() * Math.PI * 2;
                 const dist = randRange(minRadius || 16, maxRadius || 40);
                 x = nearX + Math.cos(ang) * dist;
@@ -420,35 +526,26 @@
                 const hd = Math.max(0.8, (sw.d || 5) * 0.34);
                 x = sw.x + randRange(-hw, hw);
                 z = sw.z + randRange(-hd, hd);
-                const preferredYaw = (sw.w || 0) >= (sw.d || 0)
+                preferredYaw = (sw.w || 0) >= (sw.d || 0)
                     ? (Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2)
                     : (Math.random() < 0.5 ? 0 : Math.PI);
-                if (Math.abs(x) <= WORLD_LIMIT - 10 && Math.abs(z) <= WORLD_LIMIT - 10) {
-                    const res = worldResolveCollision(x, z, 0.85);
-                    if (!res.hit) {
-                        const gh = worldGroundHeight(res.x, res.z);
-                        if (gh >= -0.05 && gh < 2.5) {
-                            return { x: res.x, y: gh, z: res.z, yaw: preferredYaw };
-                        }
-                    }
-                }
-                continue;
             } else {
                 x = randRange(-260, 260);
                 z = randRange(-260, 260);
             }
 
             if (Math.abs(x) > WORLD_LIMIT - 10 || Math.abs(z) > WORLD_LIMIT - 10) continue;
+            if (worldIsWater(x, z)) continue;
             const res = worldResolveCollision(x, z, 0.85);
-            if (!res.hit) {
+            if (!res.hit && !worldIsWater(res.x, res.z)) {
                 const gh = worldGroundHeight(res.x, res.z);
                 if (gh >= -0.05 && gh < 2.5) {
-                    return { x: res.x, y: gh, z: res.z };
+                    return { x: res.x, y: gh, z: res.z, yaw: preferredYaw };
                 }
             }
         }
         const fallback = worldResolveCollision(0, 12, 0.85);
-        return { x: fallback.x, y: worldGroundHeight(fallback.x, fallback.z), z: fallback.z };
+        return { x: fallback.x, y: worldGroundHeight(fallback.x, fallback.z), z: fallback.z, yaw: 0 };
     }
 
     // ---------- Pickups ----------
@@ -522,27 +619,22 @@
 
     function seedWorldPickups() {
         const staticSpots = [
-            // Downtown alleys & plazas
             { type: 'cash', x: 24, z: 24, val: 75 },
             { type: 'cash', x: -38, z: -26, val: 60 },
             { type: 'health', x: 18, z: -48, val: 35 },
             { type: 'armor', x: -52, z: 42, val: 35 },
-            // Harbor Docks
             { type: 'cash', x: -165, z: 145, val: 100 },
             { type: 'cash', x: -130, z: 185, val: 80 },
             { type: 'armor', x: -185, z: 120, val: 40 },
             { type: 'health', x: -110, z: 130, val: 35 },
-            // Redwood Park & Hills
             { type: 'health', x: 0, z: -155, val: 40 },
             { type: 'cash', x: -35, z: -195, val: 75 },
             { type: 'armor', x: 42, z: -175, val: 40 },
             { type: 'cash', x: 25, z: -125, val: 50 },
-            // Palm Suburbs
             { type: 'cash', x: 165, z: 25, val: 65 },
             { type: 'cash', x: 195, z: -45, val: 90 },
             { type: 'health', x: 145, z: 85, val: 35 },
             { type: 'armor', x: 175, z: -95, val: 35 },
-            // Extra crossroads stashes
             { type: 'cash', x: -88, z: -88, val: 60 },
             { type: 'health', x: 92, z: 92, val: 35 },
             { type: 'armor', x: 95, z: -88, val: 35 },
@@ -556,24 +648,76 @@
         }
     }
 
-    // ---------- Sparks ----------
-    function spawnImpactSparks(x, y, z, colorHex) {
+    // ---------- Sparks & Explosions ----------
+    function spawnImpactSparks(x, y, z, colorHex, count, speedScale) {
         if (!sceneRef) return;
         const s = ensureSharedAssets();
         const mat = new THREE.MeshBasicMaterial({ color: colorHex || 0x66ffff });
-        for (let i = 0; i < 6; i++) {
+        const n = count || 6;
+        const spScale = speedScale || 1;
+        for (let i = 0; i < n; i++) {
             const m = new THREE.Mesh(s.sparkGeo, mat);
             m.position.set(x, y, z);
             sceneRef.add(m);
             sparks.push({
                 mesh: m,
                 mat,
-                vx: randRange(-5, 5),
-                vy: randRange(1.5, 6),
-                vz: randRange(-5, 5),
-                life: 0.28
+                vx: randRange(-5, 5) * spScale,
+                vy: randRange(1.5, 6.5) * spScale,
+                vz: randRange(-5, 5) * spScale,
+                life: 0.30 + Math.random() * 0.12
             });
         }
+    }
+
+    function spawnExplosionVisual(x, y, z) {
+        if (!sceneRef) return;
+        const s = ensureSharedAssets();
+
+        const fireballMat = new THREE.MeshBasicMaterial({
+            color: 0xff7722,
+            transparent: true,
+            opacity: 0.92
+        });
+        const fireball = new THREE.Mesh(s.fireballGeo, fireballMat);
+        fireball.position.set(x, y + 0.4, z);
+        fireball.scale.set(0.6, 0.6, 0.6);
+        sceneRef.add(fireball);
+
+        const coreMat = new THREE.MeshBasicMaterial({
+            color: 0xfff3a1,
+            transparent: true,
+            opacity: 0.95
+        });
+        const core = new THREE.Mesh(s.fireballGeo, coreMat);
+        core.position.set(x, y + 0.4, z);
+        core.scale.set(0.35, 0.35, 0.35);
+        sceneRef.add(core);
+
+        const ringMat = new THREE.MeshBasicMaterial({
+            color: 0xffaa33,
+            transparent: true,
+            opacity: 0.85,
+            side: THREE.DoubleSide
+        });
+        const ring = new THREE.Mesh(s.shockwaveGeo, ringMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(x, y + 0.18, z);
+        ring.scale.set(0.5, 0.5, 0.5);
+        sceneRef.add(ring);
+
+        explosions.push({
+            fireball,
+            fireballMat,
+            core,
+            coreMat,
+            ring,
+            ringMat,
+            age: 0,
+            duration: 0.65
+        });
+
+        spawnImpactSparks(x, y + 0.5, z, 0xff6622, 12, 1.8);
     }
 
     // ---------- Pedestrians & Police ----------
@@ -695,7 +839,7 @@
         const len = Math.hypot(dirX, dirZ) || 1;
         ch.vx = (dirX / len) * (power || 7.5);
         ch.vz = (dirZ / len) * (power || 7.5);
-        ch.vy = 3.4;
+        ch.vy = 3.6;
         ch.downTimer = 2.6;
         ch.respawnTimer = ch.isCop ? 5.0 : randRange(6.5, 10.0);
         if (dropCash) {
@@ -711,7 +855,6 @@
             knockDownCharacter(ch, dirX, dirZ, power, true);
             return true;
         }
-        // Flinch / flee
         const len = Math.hypot(dirX, dirZ) || 1;
         ch.x += (dirX / len) * 0.45;
         ch.z += (dirZ / len) * 0.45;
@@ -732,17 +875,99 @@
         const steps = Math.min(18, Math.ceil(dist / 2.2));
         for (let i = 1; i < steps; i++) {
             const t = i / steps;
-            const res = worldResolveCollision(x1 + dx * t, z1 + dz * t, 0.25);
+            const res = worldResolveCollision(x1 + dx * t, z1 + dz * t, 0.25, { allowWater: true });
             if (res.hit) return false;
         }
         return true;
     }
 
-    // ---------- Projectiles ----------
+    // ---------- 3D Aiming & Aim-Assist ----------
+    function resolveAimDirection(playerState, camYaw, aimDir) {
+        if (aimDir && typeof aimDir.x === 'number' && typeof aimDir.z === 'number') {
+            const ay = typeof aimDir.y === 'number' ? aimDir.y : 0;
+            const len = Math.hypot(aimDir.x, ay, aimDir.z);
+            if (len > 0.001) {
+                return { x: aimDir.x / len, y: ay / len, z: aimDir.z / len };
+            }
+        }
+        const basis = getCameraBasis(camYaw != null ? camYaw : (playerState ? playerState.yaw : 0));
+        return { x: basis.fwdX, y: 0, z: basis.fwdZ };
+    }
+
+    function findAimAssistTarget(originX, originY, originZ, dir, maxDist, minCos, vehicles) {
+        let best = null;
+        let bestScore = minCos;
+
+        const checkCandidate = (tx, ty, tz, kind, isEnemy, ref) => {
+            const dx = tx - originX;
+            const dy = ty - originY;
+            const dz = tz - originZ;
+            const dist = Math.hypot(dx, dy, dz);
+            if (dist < 0.75 || dist > maxDist) return;
+            const dot = (dx * dir.x + dy * dir.y + dz * dir.z) / dist;
+            if (dot < bestScore) return;
+            if (!hasLineOfSight(originX, originZ, tx, tz)) return;
+            bestScore = dot;
+            best = {
+                kind,
+                isEnemy,
+                dist,
+                ref,
+                aimVec: { x: dx / dist, y: dy / dist, z: dz / dist }
+            };
+        };
+
+        for (let i = 0; i < cops.length; i++) {
+            const c = cops[i];
+            if (c.alive) checkCandidate(c.x, c.y + 1.15, c.z, 'cop', true, c);
+        }
+        for (let i = 0; i < peds.length; i++) {
+            const p = peds[i];
+            if (p.alive) checkCandidate(p.x, p.y + 1.15, p.z, 'ped', false, p);
+        }
+        if (Array.isArray(vehicles)) {
+            for (let i = 0; i < vehicles.length; i++) {
+                const v = vehicles[i];
+                if (!v || v.occupied || v.wrecked) continue;
+                checkCandidate(v.x, (v.y || 0) + 0.9, v.z, 'vehicle', !!v.isPolice, v);
+            }
+        }
+
+        return best;
+    }
+
+    function getAimLock(playerState, camYaw, aimDir) {
+        if (!playerState || playerState.inVehicle) {
+            return { hasTarget: false, dist: 0, isEnemy: false };
+        }
+        const weapon = WEAPON_ORDER.includes(playerState.weapon) ? playerState.weapon : 'blaster';
+        const maxDist = weapon === 'blaster' ? 62 : (weapon === 'bomb' ? 36 : (weapon === 'stick' ? 3.8 : 2.8));
+        const dir = resolveAimDirection(playerState, camYaw, aimDir);
+        const vehicles = getVehiclesList(null);
+        const hit = findAimAssistTarget(
+            playerState.x,
+            (playerState.y || 0) + 1.4,
+            playerState.z,
+            dir,
+            maxDist,
+            weapon === 'blaster' || weapon === 'bomb' ? 0.948 : 0.80,
+            vehicles
+        );
+        if (!hit) {
+            return { hasTarget: false, dist: 0, isEnemy: false };
+        }
+        return {
+            hasTarget: true,
+            dist: Number(hit.dist.toFixed(2)),
+            isEnemy: hit.isEnemy
+        };
+    }
+
+    // ---------- Projectiles & Bombs ----------
     function spawnBolt(x, y, z, dirX, dirY, dirZ, isEnemy) {
         if (!sceneRef) return null;
         const s = ensureSharedAssets();
-        const speed = isEnemy ? 27 : 48;
+        const speed = isEnemy ? 27 : 54;
         const len = Math.hypot(dirX, dirY, dirZ) || 1;
         const vx = (dirX / len) * speed;
         const vy = (dirY / len) * speed;
@@ -762,6 +987,7 @@
 
         const bolt = {
             id: nextProjId++,
+            kind: 'bolt',
             x,
             y,
             z,
@@ -770,17 +996,124 @@
             vz,
             isEnemy: !!isEnemy,
             color: isEnemy ? '#ff3355' : '#00f0ff',
-            life: isEnemy ? 1.6 : 1.4,
+            life: isEnemy ? 1.6 : 1.35,
             mesh: group
         };
         projectiles.push(bolt);
         return bolt;
     }
 
+    function spawnBomb(x, y, z, dir) {
+        if (!sceneRef) return null;
+        const s = ensureSharedAssets();
+        const throwSpeed = 19.5;
+        const vx = dir.x * throwSpeed;
+        const vy = dir.y * throwSpeed + 6.2;
+        const vz = dir.z * throwSpeed;
+
+        const group = new THREE.Group();
+        const shell = new THREE.Mesh(s.bombSphereGeo, s.bombShellMat);
+        shell.castShadow = true;
+        group.add(shell);
+
+        const ring = new THREE.Mesh(s.bombRingGeo, s.bombGlowMat);
+        group.add(ring);
+
+        const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff5500 });
+        const beacon = new THREE.Mesh(s.bombBeaconGeo, beaconMat);
+        beacon.position.y = 0.17;
+        group.add(beacon);
+
+        group.position.set(x, y, z);
+        sceneRef.add(group);
+
+        const bomb = {
+            id: nextProjId++,
+            kind: 'bomb',
+            x,
+            y,
+            z,
+            vx,
+            vy,
+            vz,
+            fuse: 1.25,
+            age: 0,
+            isEnemy: false,
+            color: '#ff5500',
+            beaconMat,
+            mesh: group
+        };
+        bombs.push(bomb);
+        return bomb;
+    }
+
+    function explodeBomb(bomb, playerState, vehicles, outResult) {
+        const bx = bomb.x;
+        const by = bomb.y;
+        const bz = bomb.z;
+        const radius = 8.8;
+        const r2 = radius * radius;
+
+        spawnExplosionVisual(bx, by, bz);
+        audioCall('playExplosion');
+
+        let hitCount = 0;
+        let hitCop = false;
+        const allTargets = peds.concat(cops);
+        for (let i = 0; i < allTargets.length; i++) {
+            const t = allTargets[i];
+            if (!t.alive) continue;
+            const dx = t.x - bx;
+            const dz = t.z - bz;
+            const d2 = dx * dx + dz * dz;
+            if (d2 <= r2) {
+                const dist = Math.sqrt(d2);
+                const falloff = Math.max(0.25, 1 - dist / (radius + 1));
+                const dmg = Math.round(135 * falloff);
+                const killed = damageCharacter(t, dmg, dx || 0.1, dz || 0.1, 15 * falloff + 4);
+                hitCount++;
+                if (t.isCop || killed) hitCop = true;
+            }
+        }
+
+        if (Array.isArray(vehicles)) {
+            for (let i = 0; i < vehicles.length; i++) {
+                const v = vehicles[i];
+                if (!v || v.wrecked) continue;
+                const dx = v.x - bx;
+                const dz = v.z - bz;
+                const dist = Math.hypot(dx, dz);
+                if (dist <= radius + 1.2) {
+                    const falloff = Math.max(0.2, 1 - dist / (radius + 2.2));
+                    if (window.GTAVehicles && typeof window.GTAVehicles.damageVehicle === 'function') {
+                        window.GTAVehicles.damageVehicle(v, Math.round(80 * falloff));
+                    }
+                    hitCount++;
+                    if (v.isPolice) hitCop = true;
+                }
+            }
+        }
+
+        // Splash damage if player stands right on top of bomb
+        if (playerState && !playerState.inVehicle) {
+            const pDist = Math.hypot(playerState.x - bx, playerState.z - bz);
+            if (pDist < 4.4) {
+                outResult.damageTaken += Math.round(18 * (1 - pDist / 4.4));
+            }
+        }
+
+        panicPedsNear(bx, bz, 32);
+        if (hitCount > 0 || hitCop) {
+            outResult.heatAdded = Math.max(outResult.heatAdded, hitCop ? 2 : 1);
+        } else {
+            outResult.heatAdded = Math.max(outResult.heatAdded, 1);
+        }
+    }
+
     // ---------- Input Helpers ----------
     function readAxisInput(input) {
         if (!input) {
-            return { fwd: 0, right: 0, sprint: false, jump: false, attack: false, switchWeapon: false };
+            return { fwd: 0, right: 0, sprint: false, jump: false, attack: false, switchWeapon: false, aimDir: null };
         }
         const keys = input.keys || {};
         const keyDown = (k1, k2, k3) => Boolean(keys[k1] || keys[k2] || keys[k3]);
@@ -798,21 +1131,15 @@
         const sprint = Boolean(input.sprint || keyDown('ShiftLeft', 'ShiftRight', 'shift'));
         const jump = Boolean(input.jump || keyDown('Space', ' ', 'space'));
         const attack = Boolean(input.attack || input.fire || input.shoot || input.mouseDown);
-        const switchWeapon = Boolean(input.switchWeapon || input.toggleWeapon || keyDown('Digit1', 'Digit2', 'Tab'));
+        const switchWeapon = Boolean(input.switchWeapon || input.toggleWeapon || keyDown('Tab'));
 
-        return { fwd, right, sprint, jump, attack, switchWeapon };
+        return { fwd, right, sprint, jump, attack, switchWeapon, aimDir: input.aimDir || null };
     }
 
-    // Camera forward convention: camYaw=0 looks along +Z or -Z?
-    // Standard Three.js follow camera placed at (x - sin(camYaw)*d, y, z - cos(camYaw)*d)
-    // looks toward +sin(camYaw), +cos(camYaw).
-    // Wait: if camera is placed at (+sin(camYaw)*d, +cos(camYaw)*d), forward is (-sin, -cos).
-    // We match standard Three.js vehicle/orbit yaw where yaw=0 faces +Z when cam is behind (-Z):
     function getCameraBasis(camYaw) {
         const y = camYaw || 0;
         const fwdX = -Math.sin(y);
         const fwdZ = -Math.cos(y);
-        // Right = forward x up = (-sin, 0, -cos) x (0, 1, 0) = (cos, 0, -sin)
         const rightX = Math.cos(y);
         const rightZ = -Math.sin(y);
         return { fwdX, fwdZ, rightX, rightZ };
@@ -826,6 +1153,7 @@
         for (let i = 0; i < vehicles.length; i++) {
             const v = vehicles[i];
             if (!v) continue;
+            if (v.isHelicopter && (v.y || 0) > 2.2) continue;
             const dx = rx - v.x;
             const dz = rz - v.z;
             const dist = Math.hypot(dx, dz);
@@ -843,16 +1171,21 @@
         sceneRef = scene;
         ensureSharedAssets();
 
-        // Reset arrays if re-initialized
         peds.length = 0;
         cops.length = 0;
         projectiles.length = 0;
+        bombs.length = 0;
+        explosions.length = 0;
         pickups.length = 0;
         sparks.length = 0;
+        lastVehiclesRef = [];
 
         playerVy = 0;
         playerGrounded = true;
         playerPunchTimer = 0;
+        playerPunchDuration = 0.24;
+        activeMeleeWeapon = 'fist';
+        playerThrowTimer = 0;
         playerAimTimer = 0;
         playerAttackCooldown = 0;
         prevAttackPressed = false;
@@ -862,7 +1195,6 @@
         copSpawnTimer = 0;
         pendingHeatAdded = 0;
 
-        // Build Player Mesh
         playerMesh = createHumanoidMesh({
             skinColor: 0xe6b892,
             shirtColor: 0x0f172a,
@@ -872,35 +1204,60 @@
             hasVisor: true,
             hasBlaster: true,
             isCop: false,
+            isPlayer: true,
             emissive: 0x082f49
         });
         sceneRef.add(playerMesh.group);
 
-        // Spawn ~30 Pedestrians
         for (let i = 0; i < PED_COUNT; i++) {
             peds.push(createPedestrian(i));
         }
 
-        // Seed Pickups across Downtown, Harbor, Park, and Suburbs
         seedWorldPickups();
     }
 
-    function triggerAttack(playerState, camYaw) {
+    function syncPlayerWeaponMeshes(weapon) {
+        if (!playerMesh) return;
+        if (playerMesh.blasterGroup) playerMesh.blasterGroup.visible = weapon === 'blaster';
+        if (playerMesh.stickGroup) playerMesh.stickGroup.visible = weapon === 'stick';
+        if (playerMesh.heldBombGroup) playerMesh.heldBombGroup.visible = weapon === 'bomb';
+    }
+
+    function triggerAttack(playerState, camYaw, aimDir) {
         if (!playerState || playerState.inVehicle || playerAttackCooldown > 0) {
             return null;
         }
 
-        const weapon = playerState.weapon === 'fist' ? 'fist' : 'blaster';
-        const basis = getCameraBasis(camYaw != null ? camYaw : playerState.yaw);
-        const dirX = camYaw != null ? basis.fwdX : Math.sin(playerState.yaw);
-        const dirZ = camYaw != null ? basis.fwdZ : Math.cos(playerState.yaw);
+        const weapon = WEAPON_ORDER.includes(playerState.weapon) ? playerState.weapon : 'blaster';
+        syncPlayerWeaponMeshes(weapon);
+
+        const dir = resolveAimDirection(playerState, camYaw, aimDir);
+        const horizLen = Math.hypot(dir.x, dir.z);
+        const dirX = horizLen > 0.001 ? dir.x / horizLen : Math.sin(playerState.yaw || 0);
+        const dirZ = horizLen > 0.001 ? dir.z / horizLen : Math.cos(playerState.yaw || 0);
         const aimYaw = Math.atan2(dirX, dirZ);
         playerState.yaw = aimYaw;
 
-        if (weapon === 'fist') {
-            playerAttackCooldown = 0.36;
-            playerPunchTimer = 0.28;
-            playerPunchLeft = !playerPunchLeft;
+        const vehicles = getVehiclesList(null);
+
+        if (weapon === 'fist' || weapon === 'stick') {
+            const isStick = weapon === 'stick';
+            activeMeleeWeapon = weapon;
+            playerAttackCooldown = isStick ? 0.42 : 0.28;
+            playerPunchDuration = isStick ? 0.34 : 0.24;
+            playerPunchTimer = playerPunchDuration;
+            playerPunchLeft = isStick ? false : !playerPunchLeft;
+
+            if (isStick) {
+                audioCall('playStick');
+            }
+
+            const range = isStick ? 3.35 : 2.65;
+            const minDot = isStick ? -0.15 : 0.10;
+            const dmg = isStick ? 55 : 40;
+            const knockPower = isStick ? 11.5 : 8.5;
+            const maxHits = isStick ? 3 : 2;
+            const sparkColor = isStick ? 0xffcc55 : 0xffaa33;
 
             const allTargets = peds.concat(cops);
             let hits = 0;
@@ -911,40 +1268,77 @@
                 const dx = t.x - playerState.x;
                 const dz = t.z - playerState.z;
                 const dist = Math.hypot(dx, dz);
-                if (dist <= 2.35) {
+                if (dist <= range) {
                     const dot = dist > 0.01 ? ((dx / dist) * dirX + (dz / dist) * dirZ) : 1;
-                    if (dot > 0.15 || dist < 1.1) {
-                        const killed = damageCharacter(t, 45, dirX, dirZ, 8.2);
+                    if (dot > minDot || dist < 1.3) {
+                        const killed = damageCharacter(t, dmg, dirX, dirZ, knockPower);
                         hits++;
                         if (t.isCop || killed) {
                             heat = 1;
                         }
-                        spawnImpactSparks(t.x, t.y + 1.25, t.z, 0xffaa33);
+                        spawnImpactSparks(t.x, t.y + 1.25, t.z, sparkColor);
                         audioCall('playDamage');
-                        if (hits >= 2) break;
+                        if (hits >= maxHits) break;
                     }
                 }
             }
+
+            // Stick can also whack nearby vehicles
+            if (isStick && Array.isArray(vehicles)) {
+                for (let i = 0; i < vehicles.length; i++) {
+                    const v = vehicles[i];
+                    if (!v || v.occupied || v.wrecked) continue;
+                    const dx = v.x - playerState.x;
+                    const dz = v.z - playerState.z;
+                    const dist = Math.hypot(dx, dz);
+                    if (dist <= range + 0.9) {
+                        const dot = dist > 0.01 ? ((dx / dist) * dirX + (dz / dist) * dirZ) : 1;
+                        if (dot > -0.1) {
+                            if (window.GTAVehicles && typeof window.GTAVehicles.damageVehicle === 'function') {
+                                window.GTAVehicles.damageVehicle(v, 14);
+                            }
+                            hits++;
+                            if (v.isPolice) heat = 1;
+                            spawnImpactSparks(playerState.x + dirX * 1.6, playerState.y + 1.1, playerState.z + dirZ * 1.6, 0xffcc55);
+                            break;
+                        }
+                    }
+                }
+            }
+
             if (hits > 0) {
-                panicPedsNear(playerState.x, playerState.z, 16);
+                panicPedsNear(playerState.x, playerState.z, 18);
                 pendingHeatAdded = Math.max(pendingHeatAdded, heat);
             }
-            return { type: 'melee', hit: hits > 0, hits, heatAdded: heat };
+            return { type: 'melee', weapon, hit: hits > 0, hits, heatAdded: heat };
         }
 
-        // Blaster shot
+        const rightX = Math.cos(aimYaw);
+        const rightZ = -Math.sin(aimYaw);
+        const muzzleX = playerState.x + dirX * 0.72 - rightX * 0.28;
+        const muzzleY = playerState.y + 1.35;
+        const muzzleZ = playerState.z + dirZ * 0.72 - rightZ * 0.28;
+
+        if (weapon === 'bomb') {
+            playerAttackCooldown = 0.55;
+            playerThrowTimer = 0.32;
+            audioCall('playBombThrow');
+
+            const assist = findAimAssistTarget(muzzleX, muzzleY, muzzleZ, dir, 34, 0.945, vehicles);
+            const throwDir = assist ? assist.aimVec : dir;
+            panicPedsNear(playerState.x, playerState.z, 18);
+            return spawnBomb(muzzleX, muzzleY + 0.15, muzzleZ, throwDir);
+        }
+
+        // Blaster shot (3D aim ray + generous aim-assist cone)
         playerAttackCooldown = 0.20;
         playerAimTimer = 0.55;
 
-        // Spawn from blaster barrel side
-        const rightX = Math.cos(aimYaw);
-        const rightZ = -Math.sin(aimYaw);
-        const muzzleX = playerState.x + dirX * 0.75 - rightX * 0.28;
-        const muzzleY = playerState.y + 1.32;
-        const muzzleZ = playerState.z + dirZ * 0.75 - rightZ * 0.28;
+        const assist = findAimAssistTarget(muzzleX, muzzleY, muzzleZ, dir, 62, 0.948, vehicles);
+        const shotDir = assist ? assist.aimVec : dir;
 
         panicPedsNear(playerState.x, playerState.z, 24);
-        return spawnBolt(muzzleX, muzzleY, muzzleZ, dirX, 0, dirZ, false);
+        return spawnBolt(muzzleX, muzzleY, muzzleZ, shotDir.x, shotDir.y, shotDir.z, false);
     }
 
     function updatePlayer(dt, playerState, input, camYaw, vehicles, outResult) {
@@ -952,18 +1346,16 @@
 
         if (playerAttackCooldown > 0) playerAttackCooldown = Math.max(0, playerAttackCooldown - dt);
         if (playerPunchTimer > 0) playerPunchTimer = Math.max(0, playerPunchTimer - dt);
+        if (playerThrowTimer > 0) playerThrowTimer = Math.max(0, playerThrowTimer - dt);
         if (playerAimTimer > 0) playerAimTimer = Math.max(0, playerAimTimer - dt);
 
-        // Weapon toggle on edge press
         if (inp.switchWeapon && !prevSwitchPressed && !playerState.inVehicle) {
-            playerState.weapon = playerState.weapon === 'fist' ? 'blaster' : 'fist';
+            const curIdx = WEAPON_ORDER.indexOf(playerState.weapon);
+            playerState.weapon = WEAPON_ORDER[(curIdx + 1) % WEAPON_ORDER.length];
         }
         prevSwitchPressed = inp.switchWeapon;
 
-        // Sync blaster visibility on player mesh
-        if (playerMesh && playerMesh.blasterGroup) {
-            playerMesh.blasterGroup.visible = playerState.weapon !== 'fist';
-        }
+        syncPlayerWeaponMeshes(playerState.weapon);
 
         if (playerState.inVehicle) {
             if (playerMesh) playerMesh.group.visible = false;
@@ -981,7 +1373,6 @@
             if (playerMesh) playerMesh.group.visible = true;
         }
 
-        // Compute movement relative to camera yaw
         const basis = getCameraBasis(camYaw);
         let moveX = basis.fwdX * inp.fwd + basis.rightX * inp.right;
         let moveZ = basis.fwdZ * inp.fwd + basis.rightZ * inp.right;
@@ -1011,7 +1402,6 @@
         playerState.x = finalRes.x;
         playerState.z = finalRes.z;
 
-        // Vertical & jump physics
         if (inp.jump && !prevJumpPressed && playerGrounded) {
             playerVy = JUMP_SPEED;
             playerGrounded = false;
@@ -1034,13 +1424,12 @@
             playerGrounded = false;
         }
 
-        // Attack (continuous blaster or edge-triggered/held if caller passes input.attack)
-        if (inp.attack && (!prevAttackPressed || playerState.weapon !== 'fist')) {
-            const atk = triggerAttack(playerState, camYaw);
+        if (inp.attack && (!prevAttackPressed || playerState.weapon === 'blaster')) {
+            const atk = triggerAttack(playerState, camYaw, inp.aimDir);
             if (atk) {
                 if (atk.type === 'melee') {
-                    audioCall('playPunch');
-                } else {
+                    if (atk.weapon === 'fist') audioCall('playPunch');
+                } else if (atk.kind === 'bolt') {
                     audioCall('playShoot');
                     outResult.firedBolt = true;
                 }
@@ -1048,11 +1437,11 @@
         }
         prevAttackPressed = inp.attack;
 
-        // Check if fast vehicle hits player on foot
         if (Array.isArray(vehicles)) {
             for (let i = 0; i < vehicles.length; i++) {
                 const v = vehicles[i];
                 if (!v || v.occupied || Math.abs(v.speed || 0) < 5.0) continue;
+                if (v.isHelicopter && (v.y || 0) > 2.2) continue;
                 const dx = playerState.x - v.x;
                 const dz = playerState.z - v.z;
                 const d = Math.hypot(dx, dz);
@@ -1075,7 +1464,10 @@
                 grounded: playerGrounded,
                 aimActive: playerAimTimer > 0,
                 punchTimer: playerPunchTimer,
+                punchDuration: playerPunchDuration,
                 punchLeft: playerPunchLeft,
+                meleeMode: activeMeleeWeapon,
+                throwTimer: playerThrowTimer,
                 alive: (playerState.health == null || playerState.health > 0)
             });
         }
@@ -1108,14 +1500,13 @@
         }
     }
 
-    function updatePedestrians(dt, playerState, wantedLevel, vehicles, outResult) {
+    function updatePedestrians(dt, playerState, wantedLevel, vehicles) {
         const sirenThreat = wantedLevel >= 2;
         for (let i = 0; i < peds.length; i++) {
             const p = peds[i];
             if (!p.alive) {
                 updateDownedCharacter(p, dt);
                 if (p.respawnTimer <= 0) {
-                    // Respawn away from player
                     let spot = findSafeWalkSpot(null, null);
                     for (let k = 0; k < 5; k++) {
                         if (Math.hypot(spot.x - playerState.x, spot.z - playerState.z) > 45) break;
@@ -1136,7 +1527,6 @@
                 continue;
             }
 
-            // Siren panic near player
             if (sirenThreat) {
                 const d2 = (p.x - playerState.x) ** 2 + (p.z - playerState.z) ** 2;
                 if (d2 < 24 * 24 && p.state !== 'flee') {
@@ -1176,11 +1566,11 @@
             p.z = res.z;
             p.y = worldGroundHeight(p.x, p.z);
 
-            // Check vehicle ramming
             if (Array.isArray(vehicles)) {
                 for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
                     const v = vehicles[vIdx];
                     if (!v || Math.abs(v.speed || 0) < 4.5) continue;
+                    if (v.isHelicopter && (v.y || 0) > 2.2) continue;
                     const dx = p.x - v.x;
                     const dz = p.z - v.z;
                     if (dx * dx + dz * dz < 1.95 * 1.95) {
@@ -1203,7 +1593,6 @@
     function updateCops(dt, playerState, wantedLevel, vehicles, outResult) {
         const desiredCops = wantedLevel >= 1 ? Math.min(MAX_COPS, 1 + Math.floor(wantedLevel * 1.4)) : 0;
 
-        // Spawn cops gradually when wantedLevel >= 1
         copSpawnTimer -= dt;
         if (cops.length < desiredCops && copSpawnTimer <= 0) {
             cops.push(createCop(playerState.x, playerState.z));
@@ -1222,7 +1611,6 @@
                 continue;
             }
 
-            // Despawn if wanted cleared or super far away
             const dx = playerState.x - c.x;
             const dz = playerState.z - c.z;
             const dist = Math.hypot(dx, dz);
@@ -1245,7 +1633,6 @@
                 const nz = c.z + Math.cos(c.yaw) * moveSpeed * dt;
                 const res = worldResolveCollision(nx, nz, 0.5);
                 if (res.hit) {
-                    // Sidestep around building corner
                     c.yaw = clampAngle(c.yaw + (i % 2 === 0 ? 0.9 : -0.9));
                 }
                 c.x = res.x;
@@ -1253,16 +1640,14 @@
                 c.y = worldGroundHeight(c.x, c.z);
             }
 
-            // Fire warning / blaster shots
             c.shootCooldown -= dt;
             if (c.aimTimer > 0) c.aimTimer -= dt;
 
-            if (canSee && dist < 29 && c.shootCooldown <= 0) {
+            if (canSee && dist < 30 && c.shootCooldown <= 0) {
                 const baseCadence = Math.max(0.85, 1.75 - wantedLevel * 0.18);
                 c.shootCooldown = randRange(baseCadence * 0.85, baseCadence * 1.2);
                 c.aimTimer = 0.65;
 
-                // Slight spread for dodgeable fun gameplay
                 const spread = (Math.random() - 0.5) * (dist > 20 ? 0.22 : 0.11);
                 const shotYaw = targetYaw + spread;
                 const sx = Math.sin(shotYaw);
@@ -1273,11 +1658,11 @@
                 audioCall('playShoot');
             }
 
-            // Vehicle ramming against cop
             if (Array.isArray(vehicles)) {
                 for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
                     const v = vehicles[vIdx];
                     if (!v || Math.abs(v.speed || 0) < 4.5) continue;
+                    if (v.isHelicopter && (v.y || 0) > 2.2) continue;
                     const vx = c.x - v.x;
                     const vz = c.z - v.z;
                     if (vx * vx + vz * vz < 2.0 * 2.0) {
@@ -1285,7 +1670,7 @@
                         audioCall('playDamage');
                         spawnImpactSparks(c.x, c.y + 1.0, c.z, 0xff3355);
                         if (v.occupied) {
-                            outResult.heatAdded += 1.0;
+                            outResult.heatAdded = Math.max(outResult.heatAdded, 1);
                         }
                         break;
                     }
@@ -1317,7 +1702,7 @@
             let remove = b.life <= 0 || Math.abs(b.x) > WORLD_LIMIT || Math.abs(b.z) > WORLD_LIMIT;
 
             if (!remove) {
-                const res = worldResolveCollision(b.x, b.z, 0.2);
+                const res = worldResolveCollision(b.x, b.z, 0.2, { allowWater: true });
                 const gy = worldGroundHeight(b.x, b.z);
                 if (res.hit || b.y <= gy + 0.05) {
                     spawnImpactSparks(b.x, Math.max(gy + 0.2, b.y), b.z, b.isEnemy ? 0xff3355 : 0x00f0ff);
@@ -1325,14 +1710,13 @@
                 }
             }
 
-            // Hit characters
             if (!remove && !b.isEnemy) {
                 for (let tIdx = 0; tIdx < allTargets.length; tIdx++) {
                     const t = allTargets[tIdx];
                     if (!t.alive) continue;
                     const dx = t.x - b.x;
                     const dz = t.z - b.z;
-                    if (dx * dx + dz * dz < 0.72 * 0.72 && b.y >= t.y - 0.1 && b.y <= t.y + 2.0) {
+                    if (dx * dx + dz * dz < 0.78 * 0.78 && b.y >= t.y - 0.15 && b.y <= t.y + 2.05) {
                         const killed = damageCharacter(t, 50, b.vx, b.vz, 9.0);
                         if (t.isCop || killed) {
                             outResult.heatAdded = Math.max(outResult.heatAdded, 1);
@@ -1345,7 +1729,6 @@
                 }
             }
 
-            // Enemy bolt hits player
             if (!remove && b.isEnemy && !playerState.inVehicle) {
                 const dx = playerState.x - b.x;
                 const dz = playerState.z - b.z;
@@ -1356,15 +1739,14 @@
                 }
             }
 
-            // Bolts hitting vehicles
             if (!remove && Array.isArray(vehicles)) {
                 for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
                     const v = vehicles[vIdx];
-                    if (!v) continue;
+                    if (!v || v.wrecked) continue;
                     if (!b.isEnemy && v.occupied) continue;
                     const dx = v.x - b.x;
                     const dz = v.z - b.z;
-                    if (dx * dx + dz * dz < 1.85 * 1.85 && b.y >= v.y && b.y <= v.y + 2.1) {
+                    if (dx * dx + dz * dz < 2.0 * 2.0 && b.y >= (v.y || 0) - 0.2 && b.y <= (v.y || 0) + 2.4) {
                         if (window.GTAVehicles && typeof window.GTAVehicles.damageVehicle === 'function') {
                             window.GTAVehicles.damageVehicle(v, b.isEnemy ? 4 : 18);
                         }
@@ -1381,6 +1763,106 @@
             if (remove) {
                 if (b.mesh && sceneRef) sceneRef.remove(b.mesh);
                 projectiles.splice(i, 1);
+            }
+        }
+    }
+
+    function updateBombs(dt, playerState, vehicles, outResult) {
+        const allTargets = peds.concat(cops);
+        for (let i = bombs.length - 1; i >= 0; i--) {
+            const b = bombs[i];
+            b.age += dt;
+            b.fuse -= dt;
+            b.vy += BOMB_GRAVITY * dt;
+
+            const nextX = b.x + b.vx * dt;
+            const nextZ = b.z + b.vz * dt;
+            const res = worldResolveCollision(nextX, nextZ, 0.22, { allowWater: true });
+            if (res.hit) {
+                b.vx = -b.vx * 0.45;
+                b.vz = -b.vz * 0.45;
+            }
+            b.x = res.x;
+            b.z = res.z;
+            b.y += b.vy * dt;
+
+            const gy = worldGroundHeight(b.x, b.z);
+            if (b.y <= gy + 0.16) {
+                b.y = gy + 0.16;
+                if (Math.abs(b.vy) > 1.5) {
+                    b.vy = Math.abs(b.vy) * 0.45;
+                } else {
+                    b.vy = 0;
+                }
+                b.vx *= Math.max(0, 1 - dt * 4.5);
+                b.vz *= Math.max(0, 1 - dt * 4.5);
+            }
+
+            b.mesh.position.set(b.x, b.y, b.z);
+            b.mesh.rotation.x += dt * 7;
+            b.mesh.rotation.z += dt * 5;
+            const blink = Math.sin(b.age * 24) > 0;
+            b.beaconMat.color.setHex(blink ? 0xffff55 : 0xff2200);
+
+            let detonate = b.fuse <= 0;
+            if (!detonate && b.age > 0.08) {
+                for (let tIdx = 0; tIdx < allTargets.length; tIdx++) {
+                    const t = allTargets[tIdx];
+                    if (!t.alive) continue;
+                    const dx = t.x - b.x;
+                    const dz = t.z - b.z;
+                    if (dx * dx + dz * dz < 1.0 * 1.0 && b.y >= t.y - 0.1 && b.y <= t.y + 2.1) {
+                        detonate = true;
+                        break;
+                    }
+                }
+            }
+            if (!detonate && b.age > 0.08 && Array.isArray(vehicles)) {
+                for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
+                    const v = vehicles[vIdx];
+                    if (!v || v.occupied || v.wrecked) continue;
+                    const dx = v.x - b.x;
+                    const dz = v.z - b.z;
+                    if (dx * dx + dz * dz < 2.0 * 2.0 && b.y >= (v.y || 0) - 0.2 && b.y <= (v.y || 0) + 2.4) {
+                        detonate = true;
+                        break;
+                    }
+                }
+            }
+
+            if (detonate) {
+                explodeBomb(b, playerState, vehicles, outResult);
+                if (b.mesh && sceneRef) sceneRef.remove(b.mesh);
+                bombs.splice(i, 1);
+            }
+        }
+    }
+
+    function updateExplosions(dt) {
+        for (let i = explosions.length - 1; i >= 0; i--) {
+            const ex = explosions[i];
+            ex.age += dt;
+            const t = Math.min(1, ex.age / ex.duration);
+
+            const fbScale = 0.8 + Math.sin(t * Math.PI * 0.75) * 4.2;
+            ex.fireball.scale.set(fbScale, fbScale, fbScale);
+            ex.fireballMat.opacity = Math.max(0, 0.92 * (1 - t));
+
+            const cScale = 0.5 + t * 2.4;
+            ex.core.scale.set(cScale, cScale, cScale);
+            ex.coreMat.opacity = Math.max(0, 0.95 * (1 - t * 1.25));
+
+            const rScale = 0.8 + t * 8.2;
+            ex.ring.scale.set(rScale, rScale, 1);
+            ex.ringMat.opacity = Math.max(0, 0.85 * (1 - t));
+
+            if (ex.age >= ex.duration) {
+                if (sceneRef) {
+                    sceneRef.remove(ex.fireball);
+                    sceneRef.remove(ex.core);
+                    sceneRef.remove(ex.ring);
+                }
+                explosions.splice(i, 1);
             }
         }
     }
@@ -1420,7 +1902,6 @@
                 pk.ring.scale.set(s, s, 1);
             }
 
-            // Collect check
             const pickupRadius = playerState.inVehicle ? 2.4 : 1.55;
             const dx = playerState.x - pk.x;
             const dz = playerState.z - pk.z;
@@ -1465,7 +1946,7 @@
             sp.mesh.position.x += sp.vx * dt;
             sp.mesh.position.y += sp.vy * dt;
             sp.mesh.position.z += sp.vz * dt;
-            const sc = Math.max(0.01, sp.life / 0.28);
+            const sc = Math.max(0.01, sp.life / 0.36);
             sp.mesh.scale.set(sc, sc, sc);
             if (sp.life <= 0) {
                 if (sceneRef) sceneRef.remove(sp.mesh);
@@ -1486,12 +1967,15 @@
         };
         pendingHeatAdded = 0;
 
+        const vehList = getVehiclesList(vehicles);
         if (!sceneRef || !playerState) return result;
 
-        updatePlayer(clampedDt, playerState, input, camYaw, vehicles, result);
-        updatePedestrians(clampedDt, playerState, wantedLevel || 0, vehicles, result);
-        updateCops(clampedDt, playerState, wantedLevel || 0, vehicles, result);
-        updateProjectiles(clampedDt, playerState, vehicles, result);
+        updatePlayer(clampedDt, playerState, input, camYaw, vehList, result);
+        updatePedestrians(clampedDt, playerState, wantedLevel || 0, vehList);
+        updateCops(clampedDt, playerState, wantedLevel || 0, vehList, result);
+        updateProjectiles(clampedDt, playerState, vehList, result);
+        updateBombs(clampedDt, playerState, vehList, result);
+        updateExplosions(clampedDt);
         updatePickups(clampedDt, playerState, result);
         updateSparks(clampedDt);
 
@@ -1520,7 +2004,7 @@
     }
 
     function getProjectiles() {
-        return projectiles;
+        return projectiles.concat(bombs);
     }
 
     function setPlayerVisible(visible, x, y, z, yaw) {
@@ -1542,6 +2026,7 @@
         init,
         update,
         triggerAttack,
+        getAimLock,
         getPeds,
         getProjectiles,
         setPlayerVisible

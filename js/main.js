@@ -21,11 +21,11 @@
         renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         if (THREE.ACESFilmicToneMapping !== undefined) {
             renderer.toneMapping = THREE.ACESFilmicToneMapping;
-            renderer.toneMappingExposure = 1.05;
+            renderer.toneMappingExposure = 1.18;
         }
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 950);
+        const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 1100);
 
         window.addEventListener('resize', function () {
             camera.aspect = window.innerWidth / window.innerHeight;
@@ -37,6 +37,20 @@
         if (window.GTAWorld && typeof window.GTAWorld.init === 'function') {
             window.GTAWorld.init(scene);
         }
+
+        // Ensure crisp 2048x2048 directional shadow map
+        scene.traverse(function (obj) {
+            if (obj && obj.isDirectionalLight && obj.castShadow && obj.shadow) {
+                if (obj.shadow.mapSize.width < 2048 || obj.shadow.mapSize.height < 2048) {
+                    obj.shadow.mapSize.set(2048, 2048);
+                    if (obj.shadow.map) {
+                        obj.shadow.map.dispose();
+                        obj.shadow.map = null;
+                    }
+                }
+            }
+        });
+
         if (window.GTAVehicles && typeof window.GTAVehicles.init === 'function') {
             window.GTAVehicles.init(scene);
         }
@@ -64,6 +78,7 @@
             : 0;
 
         // --- Player State ---
+        const WEAPON_ORDER = ['fist', 'stick', 'blaster', 'bomb'];
         const playerState = {
             x: spawnX,
             y: spawnY,
@@ -91,17 +106,34 @@
         let scenicAngle = 0;
 
         let camYaw = 0;
-        let camPitch = 0.28;
+        let camPitch = 0.02;
         let camDist = 8.5;
         let lastMouseLookTime = -10;
         let isDragging = false;
         let prevMouseX = 0;
         let prevMouseY = 0;
 
-        const camPosSmooth = new THREE.Vector3(playerState.x, playerState.y + 6, playerState.z + 12);
-        const camLookSmooth = new THREE.Vector3(playerState.x, playerState.y + 1.5, playerState.z);
+        const camPosSmooth = new THREE.Vector3(playerState.x, playerState.y + 2, playerState.z + 6);
+        const camLookSmooth = new THREE.Vector3(playerState.x, playerState.y + 1.68, playerState.z);
+        const _aimRayDir = new THREE.Vector3(0, 0, -1);
 
-        // --- Particle System (Tire Smoke, Sparks, Explosions) ---
+        function getCameraAimDir() {
+            camera.getWorldDirection(_aimRayDir);
+            if (playerState.inVehicle) {
+                return { x: _aimRayDir.x, y: _aimRayDir.y, z: _aimRayDir.z };
+            }
+            // Converge center-reticle ray onto a downrange target point 32m ahead of camera
+            const targetX = camera.position.x + _aimRayDir.x * 32;
+            const targetY = camera.position.y + _aimRayDir.y * 32;
+            const targetZ = camera.position.z + _aimRayDir.z * 32;
+            const dx = targetX - playerState.x;
+            const dy = targetY - ((playerState.y || 0) + 1.4);
+            const dz = targetZ - playerState.z;
+            const len = Math.hypot(dx, dy, dz) || 1;
+            return { x: dx / len, y: dy / len, z: dz / len };
+        }
+
+        // --- Particle System (Sparks, Explosions) ---
         const particles = [];
         const particleGeo = new THREE.SphereGeometry(0.35, 6, 6);
         const MAX_PARTICLES = 120;
@@ -201,6 +233,7 @@
         let attackCooldown = 0;
         let heatAccumulator = 0;
         let eUsedForVehicle = false;
+        let reticleHitPulse = false;
 
         function addHeat(amount, reasonText) {
             if (!(amount > 0)) return;
@@ -229,6 +262,9 @@
                     if (document.pointerLockElement === canvas) {
                         document.exitPointerLock();
                     }
+                    if (window.GTAHud && typeof window.GTAHud.setReticle === 'function') {
+                        window.GTAHud.setReticle({ visible: false, locked: false, hit: false });
+                    }
                 } else {
                     menuOverlay.classList.add('hidden');
                     menuOverlay.style.display = 'none';
@@ -243,6 +279,7 @@
             }
             gameStarted = true;
             togglePauseMenu(false);
+            updateCamera(1, performance.now() * 0.001);
         }
 
         if (btnStart) {
@@ -255,7 +292,16 @@
             if (!window.GTAVehicles) return false;
             if (playerState.inVehicle) {
                 const v = playerState.inVehicle;
-                const exitPos = window.GTAVehicles.exitVehicle(v);
+                let exitPos = window.GTAVehicles.exitVehicle(v);
+
+                // Ensure player does not get stranded in water when exiting a boat near shore/pier
+                if (window.GTAWorld && typeof window.GTAWorld.isPointInWater === 'function' && window.GTAWorld.isPointInWater(exitPos.x, exitPos.z)) {
+                    if (typeof window.GTAWorld.resolveCollision === 'function') {
+                        const dry = window.GTAWorld.resolveCollision(exitPos.x, exitPos.z, 0.8);
+                        exitPos = { x: dry.x, z: dry.z };
+                    }
+                }
+
                 playerState.inVehicle = null;
                 playerState.x = exitPos.x;
                 playerState.z = exitPos.z;
@@ -271,7 +317,7 @@
                 }
                 return true;
             } else {
-                const nearest = window.GTAVehicles.getNearestVehicle(playerState.x, playerState.z, 5.5);
+                const nearest = window.GTAVehicles.getNearestVehicle(playerState.x, playerState.z, 7.2);
                 if (nearest) {
                     const wasTraffic = !!nearest.isTraffic;
                     window.GTAVehicles.enterVehicle(nearest);
@@ -321,19 +367,44 @@
             if (!gameStarted || isPaused || playerState.inVehicle || attackCooldown > 0) return null;
             if (!window.GTACharacters || typeof window.GTACharacters.triggerAttack !== 'function') return null;
 
-            const result = window.GTACharacters.triggerAttack(playerState, camYaw);
-            attackCooldown = playerState.weapon === 'fist' ? 0.32 : 0.22;
+            const aimDir = getCameraAimDir();
+            const result = window.GTACharacters.triggerAttack(playerState, camYaw, aimDir);
 
             if (playerState.weapon === 'fist') {
+                attackCooldown = 0.28;
                 if (window.GTAAudio && typeof window.GTAAudio.playPunch === 'function') {
                     window.GTAAudio.playPunch();
+                }
+                if (result && result.hit) {
+                    reticleHitPulse = true;
                 }
                 if (result && result.heatAdded > 0) {
                     addHeat(result.heatAdded, 'Assault! Wanted Level Up');
                 }
+            } else if (playerState.weapon === 'stick') {
+                attackCooldown = 0.42;
+                if (result && result.hit) {
+                    reticleHitPulse = true;
+                }
+                if (result && result.heatAdded > 0) {
+                    addHeat(result.heatAdded, 'Assault! Wanted Level Up');
+                }
+            } else if (playerState.weapon === 'bomb') {
+                attackCooldown = 0.55;
+                if (result) {
+                    reticleHitPulse = true;
+                }
+                if (playerState.wanted > 0) {
+                    playerState.heatTimer = Math.max(playerState.heatTimer, 18);
+                }
             } else {
+                // Blaster
+                attackCooldown = 0.20;
                 if (window.GTAAudio && typeof window.GTAAudio.playShoot === 'function') {
                     window.GTAAudio.playShoot();
+                }
+                if (result) {
+                    reticleHitPulse = true;
                 }
                 // Shots fired near cops or while already wanted draw police heat
                 if (playerState.wanted === 0 && window.GTACharacters.getPeds) {
@@ -352,10 +423,11 @@
         }
 
         function switchWeapon(nextWeapon) {
-            if (nextWeapon) {
+            if (nextWeapon && WEAPON_ORDER.includes(nextWeapon)) {
                 playerState.weapon = nextWeapon;
             } else {
-                playerState.weapon = playerState.weapon === 'blaster' ? 'fist' : 'blaster';
+                const idx = WEAPON_ORDER.indexOf(playerState.weapon);
+                playerState.weapon = WEAPON_ORDER[(idx + 1) % WEAPON_ORDER.length];
             }
             if (window.GTAHud && typeof window.GTAHud.showToast === 'function') {
                 window.GTAHud.showToast('Weapon: ' + playerState.weapon.toUpperCase(), '#22d3ee');
@@ -375,6 +447,10 @@
 
             if (!gameStarted || isPaused) return;
 
+            if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight' || code === 'Space') {
+                e.preventDefault();
+            }
+
             if (code === 'KeyE') {
                 if (!e.repeat) {
                     eUsedForVehicle = handleEnterExitVehicle();
@@ -391,7 +467,11 @@
             } else if (code === 'Digit1') {
                 switchWeapon('fist');
             } else if (code === 'Digit2') {
+                switchWeapon('stick');
+            } else if (code === 'Digit3') {
                 switchWeapon('blaster');
+            } else if (code === 'Digit4') {
+                switchWeapon('bomb');
             } else if (code === 'KeyR') {
                 if (window.GTAAudio && typeof window.GTAAudio.toggleRadio === 'function') {
                     const station = window.GTAAudio.toggleRadio();
@@ -414,7 +494,7 @@
                     window.GTAHud.showToast('Time: ' + formatClock(timeOfDay01), '#66ccff');
                 }
             } else if (code === 'KeyH') {
-                if (playerState.inVehicle && window.GTAAudio && typeof window.GTAAudio.playHorn === 'function') {
+                if (playerState.inVehicle && !playerState.inVehicle.isHelicopter && window.GTAAudio && typeof window.GTAAudio.playHorn === 'function') {
                     window.GTAAudio.playHorn();
                 }
             } else if (code === 'KeyN') {
@@ -461,7 +541,7 @@
             if (!gameStarted || isPaused) return;
             if (document.pointerLockElement === canvas) {
                 camYaw -= e.movementX * 0.0028;
-                camPitch = Math.max(0.08, Math.min(0.95, camPitch + e.movementY * 0.0022));
+                camPitch = Math.max(-0.25, Math.min(0.85, camPitch + e.movementY * 0.0022));
                 lastMouseLookTime = performance.now() * 0.001;
             } else if (isDragging) {
                 const dx = e.clientX - prevMouseX;
@@ -469,14 +549,14 @@
                 prevMouseX = e.clientX;
                 prevMouseY = e.clientY;
                 camYaw -= dx * 0.0055;
-                camPitch = Math.max(0.08, Math.min(0.95, camPitch + dy * 0.0045));
+                camPitch = Math.max(-0.25, Math.min(0.85, camPitch + dy * 0.0045));
                 lastMouseLookTime = performance.now() * 0.001;
             }
         });
 
         canvas.addEventListener('wheel', function (e) {
             if (!gameStarted || isPaused) return;
-            camDist = Math.max(5.5, Math.min(18, camDist + e.deltaY * 0.006));
+            camDist = Math.max(5.5, Math.min(20, camDist + e.deltaY * 0.006));
         }, { passive: true });
 
         canvas.addEventListener('contextmenu', function (e) {
@@ -610,19 +690,26 @@
                 lastMouseLookTime = nowSec;
             }
 
-            const inCar = !!playerState.inVehicle;
-            // Smooth auto-align behind vehicle when driving and not actively orbiting
-            if (inCar && (nowSec - lastMouseLookTime > 1.2) && Math.abs(playerState.speed) > 1.5) {
+            const v = playerState.inVehicle;
+            const inCar = !!v;
+            const isHeli = Boolean(v && v.isHelicopter);
+            const isBoat = Boolean(v && v.isBoat);
+
+            // Smooth auto-align behind vehicle when driving/sailing/flying and not actively orbiting
+            if (inCar && (nowSec - lastMouseLookTime > 1.2) && (Math.abs(playerState.speed) > 1.2 || (isHeli && (v.y > 0.5 || Math.abs(v.vy || 0) > 0.4)))) {
                 const targetYaw = playerState.yaw + Math.PI;
-                camYaw = lerpAngle(camYaw, targetYaw, Math.min(1, dt * 3.2));
+                camYaw = lerpAngle(camYaw, targetYaw, Math.min(1, dt * (isHeli ? 2.4 : 3.4)));
             }
 
-            const dist = inCar ? Math.max(camDist, 8.8) : Math.min(camDist, 7.2);
-            const targetHeight = inCar ? 1.8 : 1.55;
-            const lookTarget = new THREE.Vector3(playerState.x, playerState.y + targetHeight, playerState.z);
+            const dist = isHeli ? Math.max(camDist, 14.2) : (isBoat ? Math.max(camDist, 10.6) : (inCar ? Math.max(camDist, 8.8) : Math.min(camDist, 5.8)));
+            const targetHeight = isHeli ? 2.5 : (inCar ? 1.75 : 1.68);
+            const shoulderOffset = inCar ? 0 : 0.65;
+            const rightX = Math.cos(camYaw) * shoulderOffset;
+            const rightZ = -Math.sin(camYaw) * shoulderOffset;
+            const lookTarget = new THREE.Vector3(playerState.x + rightX, playerState.y + targetHeight, playerState.z + rightZ);
 
             const horiz = Math.cos(camPitch) * dist;
-            const vert = Math.sin(camPitch) * dist + (inCar ? 1.5 : 1.1);
+            const vert = Math.sin(camPitch) * dist + (isHeli ? 3.4 : (inCar ? 1.7 : 0));
             const desiredX = lookTarget.x + Math.sin(camYaw) * horiz;
             const desiredZ = lookTarget.z + Math.cos(camYaw) * horiz;
             let desiredY = lookTarget.y + vert;
@@ -632,7 +719,7 @@
                 : 0;
             desiredY = Math.max(desiredY, groundAtCam + 1.2);
 
-            camPosSmooth.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), Math.min(1, dt * 9));
+            camPosSmooth.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), Math.min(1, dt * (isHeli ? 7.5 : 9.5)));
             camLookSmooth.lerp(lookTarget, Math.min(1, dt * 12));
             camera.position.copy(camPosSmooth);
             camera.lookAt(camLookSmooth);
@@ -658,7 +745,7 @@
             let speedMph = 0;
 
             if (gameStarted && !isPaused) {
-                // Vehicle driving or on-foot control
+                // Vehicle driving / sailing / flying
                 if (playerState.inVehicle && window.GTAVehicles) {
                     const v = playerState.inVehicle;
                     const steerLeft = (keys['KeyA'] || keys['ArrowLeft']) ? 1 : 0;
@@ -667,7 +754,9 @@
                         throttle: (keys['KeyW'] || keys['ArrowUp']) ? 1 : 0,
                         brake: (keys['KeyS'] || keys['ArrowDown']) ? 1 : 0,
                         steer: steerLeft - steerRight,
-                        handbrake: !!keys['Space']
+                        handbrake: !!keys['Space'],
+                        ascend: !!keys['Space'],
+                        descend: !!(keys['ShiftLeft'] || keys['ShiftRight'] || keys['KeyC'])
                     };
                     const driveRes = window.GTAVehicles.drivePlayerVehicle(v, carInput, dt) || { speedMph: 0, crashIntensity: 0 };
                     speedMph = Math.abs(driveRes.speedMph || 0);
@@ -699,7 +788,7 @@
                     }
                 }
 
-                // Update traffic & police vehicles
+                // Update traffic, boats, helicopters & police vehicles
                 if (window.GTAVehicles && typeof window.GTAVehicles.update === 'function') {
                     const vUpdate = window.GTAVehicles.update(dt, playerState, playerState.wanted) || {};
                     if (vUpdate.rammedPeds && vUpdate.rammedPeds.length > 0) {
@@ -711,14 +800,16 @@
                     }
                 }
 
-                // Update characters, on-foot movement, pedestrians, cops, pickups
+                // Update characters, on-foot movement, pedestrians, cops, pickups, bombs
+                const aimDir = getCameraAimDir();
                 const charInput = {
                     forward: (keys['KeyW'] || keys['ArrowUp']) ? 1 : 0,
                     backward: (keys['KeyS'] || keys['ArrowDown']) ? 1 : 0,
                     left: (keys['KeyA'] || keys['ArrowLeft']) ? 1 : 0,
                     right: (keys['KeyD'] || keys['ArrowRight']) ? 1 : 0,
                     sprint: !!(keys['ShiftLeft'] || keys['ShiftRight']),
-                    jump: !!keys['Space']
+                    jump: !!keys['Space'],
+                    aimDir
                 };
 
                 const vehiclesList = (window.GTAVehicles && typeof window.GTAVehicles.getVehicles === 'function')
@@ -740,6 +831,22 @@
                         applyDamage(cRes.damageTaken);
                     }
                 }
+
+                // Update Center Crosshair / Aim Lock Reticle
+                if (window.GTAHud && typeof window.GTAHud.setReticle === 'function') {
+                    const onFoot = !playerState.inVehicle;
+                    let locked = false;
+                    if (onFoot && window.GTACharacters && typeof window.GTACharacters.getAimLock === 'function') {
+                        const aimLock = window.GTACharacters.getAimLock(playerState, camYaw, aimDir);
+                        locked = Boolean(aimLock && aimLock.hasTarget);
+                    }
+                    window.GTAHud.setReticle({
+                        visible: onFoot,
+                        locked,
+                        hit: reticleHitPulse
+                    });
+                }
+                reticleHitPulse = false;
 
                 const pedsList = (window.GTACharacters && typeof window.GTACharacters.getPeds === 'function')
                     ? window.GTACharacters.getPeds()
@@ -765,21 +872,37 @@
                 // Contextual Prompt
                 if (window.GTAHud && typeof window.GTAHud.setPrompt === 'function') {
                     if (playerState.inVehicle) {
-                        window.GTAHud.setPrompt('[E] Exit ' + playerState.inVehicle.type.toUpperCase() + '  |  [SPACE] Drift  |  [H] Horn');
+                        const v = playerState.inVehicle;
+                        if (v.isHelicopter) {
+                            window.GTAHud.setPrompt('[E] Exit HELICOPTER  |  [SPACE] Up  |  [SHIFT] Down');
+                        } else if (v.isBoat) {
+                            window.GTAHud.setPrompt('[E] Exit BOAT  |  [W A S D] Sail');
+                        } else {
+                            window.GTAHud.setPrompt('[E] Exit ' + v.type.toUpperCase() + '  |  [SPACE] Drift  |  [H] Horn');
+                        }
                     } else if (window.GTAVehicles) {
-                        const nearV = window.GTAVehicles.getNearestVehicle(playerState.x, playerState.z, 5.5);
+                        const nearV = window.GTAVehicles.getNearestVehicle(playerState.x, playerState.z, 7.2);
                         if (nearV) {
-                            window.GTAHud.setPrompt('[E] Enter ' + nearV.type.toUpperCase());
+                            if (nearV.isHelicopter) {
+                                window.GTAHud.setPrompt('[E] Fly HELICOPTER');
+                            } else if (nearV.isBoat) {
+                                window.GTAHud.setPrompt('[E] Board BOAT');
+                            } else {
+                                window.GTAHud.setPrompt('[E] Enter ' + nearV.type.toUpperCase());
+                            }
                         } else {
                             window.GTAHud.setPrompt('');
                         }
                     }
                 }
 
-                // Audio updates
+                // Audio updates (car / boat / helicopter)
                 if (window.GTAAudio) {
                     if (typeof window.GTAAudio.updateEngine === 'function') {
-                        window.GTAAudio.updateEngine(speedMph, !!playerState.inVehicle);
+                        const v = playerState.inVehicle;
+                        const vType = v ? (v.isHelicopter ? 'helicopter' : (v.isBoat ? 'boat' : 'car')) : 'car';
+                        const engineSpd = v && v.isHelicopter && (v.y || 0) > 0.5 ? Math.max(speedMph, 25) : speedMph;
+                        window.GTAAudio.updateEngine(engineSpd, !!v, vType);
                     }
                     if (typeof window.GTAAudio.updateSiren === 'function') {
                         window.GTAAudio.updateSiren(playerState.wanted);
@@ -816,8 +939,11 @@
                 if (window.GTAVehicles && typeof window.GTAVehicles.update === 'function') {
                     window.GTAVehicles.update(dt, playerState, 0);
                 }
+                if (window.GTAHud && typeof window.GTAHud.setReticle === 'function') {
+                    window.GTAHud.setReticle({ visible: false, locked: false, hit: false });
+                }
                 if (window.GTAAudio) {
-                    if (typeof window.GTAAudio.updateEngine === 'function') window.GTAAudio.updateEngine(0, false);
+                    if (typeof window.GTAAudio.updateEngine === 'function') window.GTAAudio.updateEngine(0, false, 'car');
                     if (typeof window.GTAAudio.updateSiren === 'function') window.GTAAudio.updateSiren(0);
                 }
             }

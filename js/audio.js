@@ -279,7 +279,7 @@
     return station.name;
   }
 
-  function updateEngine(speed, active) {
+  function updateEngine(speed, active, vehicleType) {
     if (!ctx || !engineGain || !engineOsc1 || !engineOsc2 || !engineFilter) return;
     engineActive = Boolean(active);
     const now = ctx.currentTime;
@@ -287,13 +287,31 @@
       engineGain.gain.setTargetAtTime(0, now, 0.08);
       return;
     }
-    const spd = Math.min(80, Math.abs(Number(speed) || 0));
-    const norm = spd / 60;
-    const baseFreq = 46 + norm * 118;
-    engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.06);
-    engineOsc2.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.06);
-    engineFilter.frequency.setTargetAtTime(220 + norm * 1100, now, 0.07);
-    engineGain.gain.setTargetAtTime(0.055 + norm * 0.075, now, 0.08);
+
+    const vType = vehicleType ? String(vehicleType).toLowerCase() : "car";
+    const spd = Math.min(110, Math.abs(Number(speed) || 0));
+    const norm = Math.min(1.4, spd / 60);
+
+    if (vType === "helicopter") {
+      const chopRate = 34 + norm * 22;
+      const chop = 0.48 + 0.52 * (0.5 + 0.5 * Math.sin(now * chopRate));
+      engineOsc1.frequency.setTargetAtTime(68 + norm * 36, now, 0.05);
+      engineOsc2.frequency.setTargetAtTime(28 + norm * 16, now, 0.05);
+      engineFilter.frequency.setTargetAtTime(280 + norm * 520, now, 0.06);
+      engineGain.gain.setTargetAtTime((0.065 + norm * 0.04) * chop, now, 0.025);
+    } else if (vType === "boat") {
+      const baseFreq = 38 + norm * 72;
+      engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.07);
+      engineOsc2.frequency.setTargetAtTime(baseFreq * 1.5, now, 0.07);
+      engineFilter.frequency.setTargetAtTime(185 + norm * 650, now, 0.08);
+      engineGain.gain.setTargetAtTime(0.05 + norm * 0.07, now, 0.08);
+    } else {
+      const baseFreq = 46 + norm * 118;
+      engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.06);
+      engineOsc2.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.06);
+      engineFilter.frequency.setTargetAtTime(220 + norm * 1100, now, 0.07);
+      engineGain.gain.setTargetAtTime(0.055 + norm * 0.075, now, 0.08);
+    }
   }
 
   function updateSiren(wantedLevel) {
@@ -359,6 +377,78 @@
     gain.connect(sfxGain);
     osc.start(now);
     osc.stop(now + 0.13);
+  }
+
+  function playStick() {
+    const c = ensureContext();
+    if (!c || isMuted) return;
+    const now = c.currentTime;
+
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(82, now + 0.13);
+    gain.gain.setValueAtTime(0.34, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(gain);
+    gain.connect(sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+
+    if (noiseBuffer) {
+      const src = c.createBufferSource();
+      src.buffer = noiseBuffer;
+      const filter = c.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 1150;
+      filter.Q.value = 2.0;
+      const ng = c.createGain();
+      ng.gain.setValueAtTime(0.28, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      src.connect(filter);
+      filter.connect(ng);
+      ng.connect(sfxGain);
+      src.start(now);
+      src.stop(now + 0.1);
+    }
+  }
+
+  function playBombThrow() {
+    const c = ensureContext();
+    if (!c || isMuted) return;
+    const now = c.currentTime;
+
+    if (noiseBuffer) {
+      const src = c.createBufferSource();
+      src.buffer = noiseBuffer;
+      const filter = c.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(920, now);
+      filter.frequency.exponentialRampToValueAtTime(260, now + 0.22);
+      filter.Q.value = 1.4;
+      const ng = c.createGain();
+      ng.gain.setValueAtTime(0.02, now);
+      ng.gain.linearRampToValueAtTime(0.22, now + 0.05);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      src.connect(filter);
+      filter.connect(ng);
+      ng.connect(sfxGain);
+      src.start(now);
+      src.stop(now + 0.25);
+    }
+
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.16);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    osc.connect(gain);
+    gain.connect(sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
   }
 
   function playExplosion() {
@@ -514,6 +604,8 @@
     updateSiren,
     playShoot,
     playPunch,
+    playStick,
+    playBombThrow,
     playExplosion,
     playCash,
     playEnterCar,

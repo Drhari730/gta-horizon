@@ -21,6 +21,16 @@
   <!-- Damage / Wanted Screen Vignette -->
   <div id="screen-fx" aria-hidden="true"></div>
 
+  <!-- Center Aim Crosshair (On-Foot) -->
+  <div id="aim-reticle" class="hidden" aria-hidden="true">
+    <span class="reticle-ring"></span>
+    <span class="reticle-tick tick-top"></span>
+    <span class="reticle-tick tick-right"></span>
+    <span class="reticle-tick tick-bottom"></span>
+    <span class="reticle-tick tick-left"></span>
+    <span class="reticle-dot"></span>
+  </div>
+
   <!-- In-Game HUD Layer -->
   <div id="hud-layer">
     <!-- Top-Left: Mission Objective Card -->
@@ -77,6 +87,13 @@
           <span id="hud-weapon-text">BLASTER</span>
         </div>
       </div>
+
+      <div id="hud-weapon-hotbar" class="weapon-hotbar" aria-label="Weapon Loadout">
+        <div class="weapon-slot" data-weapon="fist"><kbd>1</kbd><span>Fists</span></div>
+        <div class="weapon-slot" data-weapon="stick"><kbd>2</kbd><span>Stick</span></div>
+        <div class="weapon-slot active" data-weapon="blaster"><kbd>3</kbd><span>Blaster</span></div>
+        <div class="weapon-slot" data-weapon="bomb"><kbd>4</kbd><span>Bomb</span></div>
+      </div>
     </section>
 
     <!-- Bottom-Left: Radar Minimap -->
@@ -101,7 +118,7 @@
       <div class="menu-header">
         <div class="menu-kicker">OPEN WORLD SANDBOX</div>
         <h1 id="menu-title">GTA: <span>HORIZON</span></h1>
-        <p class="menu-subtitle">Roam four distinct districts, hijack traffic, outrun police pursuits, and complete city contracts.</p>
+        <p class="menu-subtitle">Roam four districts, drive supercars, sail speedboats at Harbor Piers, pilot helicopters, and complete city contracts.</p>
       </div>
 
       <div class="menu-actions">
@@ -115,18 +132,18 @@
       <div class="controls-section">
         <h3>Controls</h3>
         <div class="controls-grid">
-          <div class="ctrl-item"><kbd>W A S D</kbd><span>Move / Drive</span></div>
-          <div class="ctrl-item"><kbd>Mouse / Q E</kbd><span>Orbit Camera</span></div>
-          <div class="ctrl-item"><kbd>Shift</kbd><span>Sprint</span></div>
-          <div class="ctrl-item"><kbd>Space</kbd><span>Jump / Handbrake</span></div>
+          <div class="ctrl-item"><kbd>WASD / Arrows</kbd><span>Move / Drive / Sail</span></div>
+          <div class="ctrl-item"><kbd>Mouse / Q E</kbd><span>Aim / Orbit Camera</span></div>
+          <div class="ctrl-item"><kbd>1 - 4 / Tab</kbd><span>Fists, Stick, Blaster, Bomb</span></div>
+          <div class="ctrl-item"><kbd>Click</kbd><span>Attack / Shoot / Bomb</span></div>
           <div class="ctrl-item"><kbd>E</kbd> or <kbd>F</kbd><span>Enter / Exit Vehicle</span></div>
-          <div class="ctrl-item"><kbd>Click</kbd><span>Fire / Punch</span></div>
-          <div class="ctrl-item"><kbd>1 / 2</kbd> or <kbd>Tab</kbd><span>Switch Weapon</span></div>
-          <div class="ctrl-item"><kbd>H</kbd><span>Car Horn</span></div>
-          <div class="ctrl-item"><kbd>R</kbd><span>Toggle Radio</span></div>
-          <div class="ctrl-item"><kbd>M</kbd><span>Mute Audio</span></div>
+          <div class="ctrl-item"><kbd>Space / Shift</kbd><span>Jump / Drift / Heli Up-Dn</span></div>
+          <div class="ctrl-item"><kbd>Shift (Foot)</kbd><span>Sprint</span></div>
+          <div class="ctrl-item"><kbd>H</kbd><span>Car / Boat Horn</span></div>
+          <div class="ctrl-item"><kbd>R / M</kbd><span>Radio / Mute Audio</span></div>
           <div class="ctrl-item"><kbd>T</kbd><span>Advance Time</span></div>
           <div class="ctrl-item"><kbd>P</kbd> or <kbd>Esc</kbd><span>Pause Menu</span></div>
+          <div class="ctrl-item"><kbd>Harbor Piers</kbd><span>Boats &amp; Helipads</span></div>
         </div>
       </div>
     </div>
